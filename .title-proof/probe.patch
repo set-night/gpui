@@ -1,0 +1,150 @@
+--- a/crates/gpui_platform_windows/src/window.rs
++++ b/crates/gpui_platform_windows/src/window.rs
+@@ -5864,0 +5865,147 @@
++    fn visible_caption_tracks_window_appearance() -> anyhow::Result<()> {
++        use gpui::{AsyncApp, Platform as _, TitlebarOptions, WindowAppearance, WindowBounds};
++        use std::rc::Rc;
++        use windows::Win32::{
++            Foundation::{POINT, RECT},
++            Graphics::{
++                Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmFlush, DwmGetWindowAttribute},
++                Gdi::{GetDC, GetPixel, ReleaseDC},
++            },
++            UI::WindowsAndMessaging::*,
++        };
++        use windows::core::BOOL;
++
++        async fn caption_pixel(
++            cx: &mut gpui::AsyncWindowContext,
++            hwnd: super::HWND,
++        ) -> anyhow::Result<u32> {
++            let mut rect = RECT::default();
++            let mut client_origin = POINT::default();
++            let mut color = 0;
++            for _ in 0..5 {
++                cx.foreground_executor().spawn(async {}).await;
++                // SAFETY: This is the test's live HWND. The screen DC is released
++                // on the same thread before checking the pixel.
++                unsafe {
++                    DwmFlush()?;
++                    GetWindowRect(hwnd, &mut rect)?;
++                    anyhow::ensure!(super::ClientToScreen(hwnd, &mut client_origin).as_bool());
++                    anyhow::ensure!(client_origin.y - rect.top >= 16, "no native caption");
++                    let x = (rect.left + rect.right) / 2;
++                    let y = (rect.top + client_origin.y) / 2;
++                    let screen = GetDC(None);
++                    let owner = WindowFromPoint(POINT { x, y });
++                    color = GetPixel(screen, x, y).0;
++                    ReleaseDC(None, screen);
++                    anyhow::ensure!(owner == hwnd, "caption is occluded: {owner:?}");
++                    anyhow::ensure!(color != u32::MAX, "cannot read caption pixel");
++                    client_origin = POINT::default();
++                }
++            }
++            Ok(color)
++        }
++
++        let platform = Rc::new(crate::WindowsPlatform::for_window_tests()?);
++        platform.set_window_appearance(Some(WindowAppearance::Light));
++        inspect_window_on(
++            platform,
++            WindowBounds::Windowed,
++            Some(TitlebarOptions::default()),
++            async move |cx, hwnd, _| {
++                let show = || {
++                    // SAFETY: Only the test HWND is shown and raised.
++                    unsafe {
++                        let _ = ShowWindow(hwnd, SW_SHOWNA);
++                        SetWindowPos(
++                            hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0,
++                            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
++                        )
++                    }
++                };
++                let read_flag = || {
++                    let mut value = BOOL::default();
++                    // SAFETY: DWM writes one BOOL.
++                    unsafe {
++                        DwmGetWindowAttribute(
++                            hwnd,
++                            DWMWA_USE_IMMERSIVE_DARK_MODE,
++                            (&raw mut value).cast(),
++                            std::mem::size_of::<BOOL>() as u32,
++                        )?;
++                    }
++                    Ok::<_, windows::core::Error>(value.as_bool())
++                };
++                let update = |cx: &mut gpui::AsyncWindowContext, appearance| {
++                    AsyncApp::update(cx, |app| app.set_window_appearance(Some(appearance)));
++                };
++                show()?;
++                let light = caption_pixel(cx, hwnd).await?;
++                assert!(!read_flag()?);
++
++                update(cx, WindowAppearance::Dark);
++                assert!(read_flag()?);
++                let dark_live = caption_pixel(cx, hwnd).await?;
++
++                // SAFETY: These calls change only the test-owned window.
++                unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
++                show()?;
++                let dark = caption_pixel(cx, hwnd).await?;
++
++                update(cx, WindowAppearance::Light);
++                assert!(!read_flag()?);
++                let light_live = caption_pixel(cx, hwnd).await?;
++                // SAFETY: This call changes only the test-owned window.
++                unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
++                show()?;
++                let light_restored = caption_pixel(cx, hwnd).await?;
++                eprintln!("caption COLORREF light={light:#08x} dark_live={dark_live:#08x} dark={dark:#08x} light_live={light_live:#08x} light_restored={light_restored:#08x}");
++                anyhow::ensure!(light == light_restored, "light reference was unstable");
++                anyhow::ensure!(light != dark, "native theme control did not change caption pixels");
++                anyhow::ensure!(dark_live == dark && light_live == light, "visible caption did not track the DWM appearance flag");
++                Ok(())
++            },
++        )?
++    }
++
++    #[test]
++    fn custom_caption_observes_window_appearance() -> anyhow::Result<()> {
++        use gpui::{AsyncApp, Platform as _, WindowAppearance, WindowBounds};
++        use std::rc::Rc;
++
++        let system = crate::util::system_appearance()?;
++        let other = if system == WindowAppearance::Light {
++            WindowAppearance::Dark
++        } else {
++            WindowAppearance::Light
++        };
++        let platform = Rc::new(crate::WindowsPlatform::for_window_tests()?);
++        platform.set_window_appearance(Some(system));
++        inspect_window_on(
++            platform,
++            WindowBounds::Windowed,
++            None,
++            async move |cx, _, _| {
++                let observed = Rc::new(Cell::new(None));
++                let subscription = cx.update({
++                    let observed = observed.clone();
++                    |window, _| {
++                        assert_eq!(window.appearance(), system);
++                        window.observe_window_appearance(move |window, _| {
++                            observed.set(Some(window.appearance()));
++                        })
++                    }
++                })?;
++                AsyncApp::update(cx, |app| app.set_window_appearance(Some(other)));
++                cx.foreground_executor().spawn(async {}).await;
++                assert_eq!(observed.get(), Some(other));
++                AsyncApp::update(cx, |app| app.set_window_appearance(None));
++                cx.foreground_executor().spawn(async {}).await;
++                assert_eq!(observed.get(), Some(system));
++                drop(subscription);
++                eprintln!("custom caption appearance: {system:?} -> {other:?} -> {system:?}");
++                Ok::<_, anyhow::Error>(())
++            },
++        )?
++    }
++
++    #[test]

@@ -1,0 +1,27 @@
+name: Win32 appearance and title bar proof
+on:
+  push:
+    branches: [proof/gpui-win-title-appearance-v2-vjtsyzkw]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_BUILD_JOBS: '2'
+  CARGO_TERM_COLOR: never
+jobs:
+  title-bar:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the visible title bar on a single GPUI HWND
+        shell: pwsh
+        run: ./.title-proof/run.ps1
