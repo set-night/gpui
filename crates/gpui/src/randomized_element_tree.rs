@@ -4076,10 +4076,8 @@ mod tests {
     }
 
     // Covers visibility toggles (seeds 2, 16) and root-clipping group-hover changes
-    // (seed 7) with cached views enabled. (Step 24 `Scroll` teleporting the pointer onto
-    // an un-notified cached `.hover(...)` element, e.g. seed 33, still shares the
-    // pre-existing hover-without-mousemove limitation below.)
-    #[gpui::test(seeds(2, 7, 16))]
+    // (seed 7) with cached views enabled.
+    #[gpui::test(seeds(2, 7, 16, 33))]
     fn cached_frames_match_forced_refresh(mut rng: StdRng, cx: &mut TestAppContext) {
         let config = RandomizedElementTreeConfig::oracle(rng.random()).with_cached_views(true);
         compare_frames(config, FrameDriver::WhenDirty, &mut rng, cx);

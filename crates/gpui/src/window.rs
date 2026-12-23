@@ -6599,19 +6599,36 @@ impl Window {
         &mut self,
         mut listener: impl FnMut(&Event, DispatchPhase, &mut Window, &mut App) + 'static,
     ) {
-        self.invalidator.debug_assert_paint();
+        self.on_mouse_input(move |event, phase, window, cx| {
+            if let Some(event) = event.downcast_ref() {
+                listener(event, phase, window, cx)
+            }
+        });
+    }
 
+    pub(crate) fn on_hover_input(&mut self, listener: impl Fn(&mut Window, &mut App) + 'static) {
+        self.on_mouse_input(move |event, phase, window, cx| {
+            if phase == DispatchPhase::Capture
+                && (event.is::<MouseMoveEvent>()
+                    || event
+                        .downcast_ref::<crate::ScrollEvent>()
+                        .is_some_and(|scroll| scroll.source == crate::ScrollSource::Pointer))
+            {
+                listener(window, cx);
+            }
+        });
+    }
+
+    fn on_mouse_input(
+        &mut self,
+        listener: impl FnMut(&dyn Any, DispatchPhase, &mut Window, &mut App) + 'static,
+    ) {
+        self.invalidator.debug_assert_paint();
         self.rendered_frame
             .records
             .current()
             .mouse_listeners
-            .push(AnyMouseListener::Window(Box::new(
-                move |event: &dyn Any, phase: DispatchPhase, window: &mut Window, cx: &mut App| {
-                    if let Some(event) = event.downcast_ref() {
-                        listener(event, phase, window, cx)
-                    }
-                },
-            )));
+            .push(AnyMouseListener::Window(Box::new(listener)));
     }
 
     pub(crate) fn on_element_mouse_event(
