@@ -7,6 +7,7 @@ use gpui::{
 };
 
 mod capture;
+mod j29;
 pub(crate) mod ime;
 
 #[derive(Debug, PartialEq)]

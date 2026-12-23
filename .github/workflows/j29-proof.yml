@@ -1,0 +1,77 @@
+name: J29 AppKit ordinary insertion proof
+on:
+  push:
+    branches: [proof/j29-appkit-0XncxDt1]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_BUILD_JOBS: '2'
+  GPUI_TEST_WINDOW_MANAGER: '1'
+jobs:
+  appkit:
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Verify the source and runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s\n' '977dac39fe21e544678c582239260ff649d31bc665bec970689de7a657d39be9  .github/j29/j29-current-input.patch' '108056934767e742b1e419c1d51693d888e9455a9d366430fc3ca02278eef350  .github/j29/probe.rs' | shasum -a 256 -c
+          test "$(git rev-parse HEAD~2)" = 7f73dec971bfbb0be7742f8819d113a6368c4b44
+          git log -3 --format='%H %T %s'
+          git apply --reverse --check .github/j29/j29-current-input.patch
+          git diff --exit-code HEAD~2 HEAD~1 -- crates/gpui Cargo.lock release_notes
+          sw_vers
+          uname -m
+          if launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+            echo 'J29 runner: launchd GUI domain available'
+          else
+            echo 'J29 runner: launchd GUI domain unavailable'
+          fi
+          mkdir -p "$RUNNER_TEMP/j29"
+          rustc -Vv
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+          xcrun metal --version
+      - name: Prove AppKit green and exact-base red
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_native() {
+            cargo test --locked -p gpui_platform_macos --test native j29_appkit_plain_insert_follows_focus_on_next_frame -- --nocapture
+          }
+          run_native 2>&1 | tee "$RUNNER_TEMP/j29/appkit-green.log"
+          grep -F 'J29 AppKit ordinary insertion verified' "$RUNNER_TEMP/j29/appkit-green.log"
+          git apply --reverse .github/j29/j29-current-input.patch
+          trap 'git apply .github/j29/j29-current-input.patch' EXIT
+          git diff --exit-code HEAD~2 -- crates/gpui Cargo.lock release_notes
+          set +e
+          run_native 2>&1 | tee "$RUNNER_TEMP/j29/appkit-red.log"
+          native_status=${PIPESTATUS[0]}
+          set -e
+          test "$native_status" -eq 101
+          grep -F 'J29 stale handler accepted ordinary insertion' "$RUNNER_TEMP/j29/appkit-red.log"
+          grep -F 'first=("B", 1..1) second=("two", 0..3) second_focused=true' "$RUNNER_TEMP/j29/appkit-red.log"
+          grep -F 'first=("B", 1..1) second=("tB", 2..2)' "$RUNNER_TEMP/j29/appkit-red.log"
+      - name: Run the exact Cargo regression
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git apply --reverse --check .github/j29/j29-current-input.patch
+          git diff --exit-code HEAD -- crates/gpui Cargo.lock release_notes
+          mkdir -p "$RUNNER_TEMP/j29"
+          cargo test --locked -p gpui --lib native_selection_and_replacement_stop_when_the_field_moves_focus -- --nocapture 2>&1 | tee "$RUNNER_TEMP/j29/cargo-exact.log"
+          grep -F '1 passed; 0 failed' "$RUNNER_TEMP/j29/cargo-exact.log"
+      - name: Save J29 logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: j29-macos-logs
+          path: ${{ runner.temp }}/j29/*.log
+          if-no-files-found: warn

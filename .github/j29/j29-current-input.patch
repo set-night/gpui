@@ -1,0 +1,205 @@
+diff --git a/crates/gpui/src/input.rs b/crates/gpui/src/input.rs
+--- a/crates/gpui/src/input.rs
++++ b/crates/gpui/src/input.rs
+@@ -566,6 +566,7 @@
+             selection: 4..4,
+             marked: None,
+             editable: None,
++            focus_after_edit: None,
+         });
+         let view = window.root(cx).unwrap();
+         let mut test_window = cx.platform().expect_window(window.into());
+@@ -616,6 +617,7 @@
+             selection: 2..2,
+             marked: None,
+             editable: None,
++            focus_after_edit: None,
+         });
+         let view = window.root(cx).unwrap();
+         let focus_handle = view.read_with(cx, |view, _| view.focus_handle.clone());
+@@ -650,6 +652,7 @@
+             selection: 2..3,
+             marked: None,
+             editable: None,
++            focus_after_edit: None,
+         });
+         let view = window.root(cx).unwrap();
+         let mut test_window = cx.platform().expect_window(window.into());
+@@ -675,6 +678,7 @@
+             selection: 4..4,
+             marked: None,
+             editable: Some(1..5),
++            focus_after_edit: None,
+         });
+         let view = window.root(cx).unwrap();
+         let mut test_window = cx.platform().expect_window(window.into());
+@@ -734,12 +738,91 @@
+         }
+     }
+ 
++    #[gpui::test]
++    fn native_selection_and_replacement_stop_when_the_field_moves_focus(cx: &mut TestAppContext) {
++        use crate::PlatformWindow as _;
++
++        let window = cx.add_window(|window, cx| {
++            let second = cx.new(|cx| TextTestView {
++                focus_handle: cx.focus_handle(),
++                text: "two".into(),
++                selection: 0..3,
++                marked: None,
++                editable: None,
++                focus_after_edit: None,
++            });
++            let second_focus = second.read(cx).focus_handle.clone();
++            let first = cx.new(|cx| TextTestView {
++                focus_handle: cx.focus_handle(),
++                text: "one".into(),
++                selection: 0..3,
++                marked: None,
++                editable: None,
++                focus_after_edit: Some(second_focus),
++            });
++            window.focus(&first.read(cx).focus_handle.clone(), cx);
++            TextFields { first, second }
++        });
++        let root = window.root(cx).unwrap();
++        let (first, second) =
++            root.read_with(cx, |root, _| (root.first.clone(), root.second.clone()));
++        let mut test_window = cx.platform().expect_window(window.into());
++        let draw = |cx: &mut TestAppContext| {
++            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
++                .unwrap();
++        };
++
++        draw(cx);
++        let mut handler = test_window.take_input_handler().unwrap();
++        assert_eq!(handler.selected_text_range(false).unwrap().range, 0..3);
++        handler.replace_text_in_range(None, "A");
++        test_window.set_input_handler(handler);
++
++        let mut handler = test_window.take_input_handler().unwrap();
++        let previous_selection = handler.selected_text_range(false);
++        handler.replace_text_in_range(Some(0..1), "B");
++        handler.set_selected_text_range(0..0);
++        test_window.set_input_handler(handler);
++
++        first.read_with(cx, |first, _| {
++            assert_eq!(first.text, "A");
++            assert_eq!(first.selection, 1..1);
++        });
++        assert!(previous_selection.is_none());
++
++        draw(cx);
++        let mut handler = test_window.take_input_handler().unwrap();
++        assert_eq!(handler.selected_text_range(false).unwrap().range, 0..3);
++        handler.set_selected_text_range(1..3);
++        handler.replace_text_in_range(None, "B");
++        second.read_with(cx, |second, _| {
++            assert_eq!(second.text, "tB");
++            assert_eq!(second.selection, 2..2);
++        });
++    }
++
++    struct TextFields {
++        first: Entity<TextTestView>,
++        second: Entity<TextTestView>,
++    }
++
++    impl Render for TextFields {
++        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++            div()
++                .size_full()
++                .flex()
++                .child(self.first.clone())
++                .child(self.second.clone())
++        }
++    }
++
+     struct TextTestView {
+         focus_handle: FocusHandle,
+         text: String,
+         selection: Range<usize>,
+         marked: Option<Range<usize>>,
+         editable: Option<Range<usize>>,
++        focus_after_edit: Option<FocusHandle>,
+     }
+ 
+     impl TextTestView {
+@@ -804,8 +887,8 @@
+             &mut self,
+             range: Option<Range<usize>>,
+             text: &str,
+-            _: &mut Window,
+-            _: &mut Context<Self>,
++            window: &mut Window,
++            cx: &mut Context<Self>,
+         ) {
+             let range = range.unwrap_or(self.selection.clone());
+             let length = self.text.encode_utf16().count();
+@@ -818,6 +901,18 @@
+             let caret = range.start + text.encode_utf16().count();
+             self.selection = caret..caret;
+             self.marked = None;
++            if let Some(focus) = self.focus_after_edit.take() {
++                window.focus(&focus, cx);
++            }
++        }
++
++        fn set_selected_text_range(
++            &mut self,
++            range: Range<usize>,
++            _: &mut Window,
++            _: &mut Context<Self>,
++        ) {
++            self.selection = range;
+         }
+ 
+         fn replace_and_mark_text_in_range(
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -2521,8 +2521,12 @@
+     }
+ 
+     pub fn selected_text_range(&mut self, ignore_disabled_input: bool) -> Option<UTF16Selection> {
++        let focus_id = self.focus_id;
+         self.cx
+             .update(|window, cx| {
++                if focus_id.is_some_and(|id| !id.is_focused(window)) {
++                    return None;
++                }
+                 self.handler
+                     .selected_text_range(ignore_disabled_input, window, cx)
+             })
+@@ -2557,8 +2561,12 @@
+     }
+ 
+     pub fn replace_text_in_range(&mut self, replacement_range: Option<Range<usize>>, text: &str) {
++        let focus_id = self.focus_id;
+         self.cx
+             .update(|window, cx| {
++                if focus_id.is_some_and(|id| !id.is_focused(window)) {
++                    return;
++                }
+                 hide_cursor_for_text_input(text, cx);
+                 self.handler
+                     .replace_text_in_range(replacement_range, text, window, cx);
+@@ -2812,8 +2820,12 @@
+ 
+     /// See [`InputHandler::set_selected_text_range`].
+     pub fn set_selected_text_range(&mut self, range_utf16: Range<usize>) {
++        let focus_id = self.focus_id;
+         self.cx
+             .update(|window, cx| {
++                if focus_id.is_some_and(|id| !id.is_focused(window)) {
++                    return;
++                }
+                 self.handler
+                     .set_selected_text_range(range_utf16, window, cx)
+             })
+diff --git a/release_notes/fixed/native-edits-after-focus-moves.md b/release_notes/fixed/native-edits-after-focus-moves.md
+new file mode 100644
+--- /dev/null
++++ b/release_notes/fixed/native-edits-after-focus-moves.md
+@@ -0,0 +1 @@
++gpui: Ignore native selection and text edits targeting a field that lost focus before the next frame.
