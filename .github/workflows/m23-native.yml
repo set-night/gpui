@@ -1,0 +1,37 @@
+name: M23 Linux X11 list example
+on:
+  push:
+    branches: [proof/m23-list-py59sctt]
+permissions:
+  contents: read
+
+jobs:
+  list-example-linux:
+    if: github.repository == 'set-night/gpui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the exact base
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 7f73dec971bfbb0be7742f8819d113a6368c4b44
+          git log -2 --format='%H %s'
+      - uses: ./.github/actions/linux-deps
+      - name: Install X11 and capture tools
+        run: |
+          sudo apt-get install -y --no-install-recommends tigervnc-standalone-server xdotool x11-utils x11-xserver-utils imagemagick python3-pil
+          rustup toolchain install 1.100.0 --profile minimal
+      - name: Build and compare the exact list example
+        run: bash .github/m23-proof/run.sh "$PWD" "$RUNNER_TEMP/m23-evidence"
+      - name: Preserve evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: m23-x11-evidence
+          path: ${{ runner.temp }}/m23-evidence/
+          if-no-files-found: warn
+          retention-days: 30
