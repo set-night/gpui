@@ -1,0 +1,241 @@
+--- a/crates/gpui_platform_web/examples/hello_web/test_canvas_fallback.mjs
++++ b/crates/gpui_platform_web/examples/hello_web/test_canvas_fallback.mjs
+@@ -92,6 +92,11 @@
+         width: 1280, height: 900, deviceScaleFactor: 1, mobile: false,
+     });
+     await call("Page.addScriptToEvaluateOnNewDocument", { source: `
++        document.addEventListener("DOMContentLoaded", () => {
++            const style = document.createElement("style");
++            style.textContent = "body { cursor: wait } body > canvas { cursor: crosshair } #back { cursor: inherit }";
++            document.head.appendChild(style);
++        }, { once: true });
+         window.canvasCalls = [];
+         for (const name of ["measureText", "fillText"]) {
+             const original = OffscreenCanvasRenderingContext2D.prototype[name];
+@@ -117,6 +122,14 @@
+     })()`);
+     await evaluate("canvasCalls.length = 0");
+     await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
++    const mouseMove = x => call("Input.dispatchMouseEvent", { type: "mouseMoved", x, y: 32 });
++    const assertCursors = async expectedCanvas => {
++        const cursors = await evaluate(`[
++            getComputedStyle(document.querySelector("body > canvas")).cursor,
++            getComputedStyle(document.getElementById("back")).cursor,
++        ]`);
++        assert.deepEqual(cursors, [expectedCanvas, "wait"], "GPUI should only set the canvas cursor");
++    };
+     // Read GPUI's buffer through its Copy action without changing the system clipboard.
+     await evaluate(`
+         window.copiedText = "";
+@@ -156,7 +169,12 @@
+         `canvasCalls.filter(call => call.type === "fillText" && call.text === ${JSON.stringify(text)}).length`,
+     );
+ 
++    await mouseMove(24);
++    await assertCursors("text");
+     await insert("Hello ©");
++    await assertCursors("none");
++    await mouseMove(28);
++    await assertCursors("text");
+     await delay(200);
+     assert.equal(await evaluate("canvasCalls.length"), 0, "Bundled glyphs should not use Canvas");
+     await replaceAll("Hello!");
+--- a/crates/gpui_platform_web/src/platform.rs
++++ b/crates/gpui_platform_web/src/platform.rs
+@@ -7,7 +7,7 @@
+ use crate::http_client::FetchHttpClient;
+ use crate::keyboard::WebKeyboardLayout;
+ use crate::text_system::WebTextSystem;
+-use crate::window::WebWindow;
++use crate::window::{WebWindow, WebWindowInner};
+ use anyhow::Result;
+ use futures::channel::oneshot;
+ use gpui::{
+@@ -21,7 +21,7 @@
+ use std::{
+     cell::{Cell, RefCell},
+     path::{Path, PathBuf},
+-    rc::Rc,
++    rc::{Rc, Weak},
+     sync::Arc,
+ };
+ use wasm_bindgen::prelude::*;
+@@ -42,8 +42,7 @@
+     wgpu_context: Rc<RefCell<Option<WgpuContext>>>,
+     prepared_window: Rc<RefCell<Option<PreparedWebWindow>>>,
+     window_lifecycle: Rc<Cell<WebWindowLifecycle>>,
+-    cursor_visible: Rc<Cell<bool>>,
+-    last_cursor_css: Rc<Cell<&'static str>>,
++    cursor: Rc<WebCursor>,
+     gestures: Rc<WebGestures>,
+     clipboard_image_preferences: RefCell<ClipboardImagePreferences>,
+     _cursor_restore_listeners: Vec<EventListenerHandle>,
+@@ -81,6 +80,27 @@
+     }
+ }
+ 
++struct WebCursor {
++    window: RefCell<Weak<WebWindowInner>>,
++    visible: Cell<bool>,
++    css: Cell<&'static str>,
++}
++
++impl WebCursor {
++    fn apply(&self) {
++        if let Some(window) = self.window.borrow().upgrade() {
++            let css = if self.visible.get() {
++                self.css.get()
++            } else {
++                "none"
++            };
++            if let Err(error) = window.canvas.style().set_property("cursor", css) {
++                log::warn!("Failed to set cursor style: {error:?}");
++            }
++        }
++    }
++}
++
+ struct PreparedWebWindow {
+     canvas: web_sys::HtmlCanvasElement,
+     surface: wgpu::Surface<'static>,
+@@ -178,13 +198,12 @@
+         let active_display: Rc<dyn PlatformDisplay> =
+             Rc::new(WebDisplay::new(browser_window.clone()));
+ 
+-        let cursor_visible = Rc::new(Cell::new(true));
+-        let last_cursor_css = Rc::new(Cell::new("default"));
+-        let cursor_restore_listeners = cursor_restore_listeners(
+-            &browser_window,
+-            cursor_visible.clone(),
+-            last_cursor_css.clone(),
+-        );
++        let cursor = Rc::new(WebCursor {
++            window: RefCell::new(Weak::new()),
++            visible: Cell::new(true),
++            css: Cell::new("default"),
++        });
++        let cursor_restore_listeners = cursor_restore_listeners(&browser_window, cursor.clone());
+         let gestures = Rc::new(WebGestures::from_user_agent(
+             &browser_window.navigator().user_agent().unwrap_or_default(),
+         ));
+@@ -201,8 +220,7 @@
+             wgpu_context: Rc::new(RefCell::new(None)),
+             prepared_window: Rc::new(RefCell::new(None)),
+             window_lifecycle: Rc::new(Cell::new(WebWindowLifecycle::Available)),
+-            cursor_visible,
+-            last_cursor_css,
++            cursor,
+             gestures,
+             clipboard_image_preferences: RefCell::default(),
+             _cursor_restore_listeners: cursor_restore_listeners,
+@@ -428,6 +446,8 @@
+                     gpui::WindowBounds::Fullscreen(_) => window.toggle_fullscreen(),
+                     gpui::WindowBounds::Windowed(_) => {}
+                 }
++                *self.cursor.window.borrow_mut() = window.downgrade();
++                self.cursor.apply();
+                 Ok(Box::new(window))
+             }
+             Err(error) => {
+@@ -530,23 +550,20 @@
+     }
+ 
+     fn set_cursor_style(&self, style: CursorStyle) {
+-        let css_cursor = css_cursor(style);
+-
+-        self.last_cursor_css.set(css_cursor);
+-        if self.cursor_visible.get() {
+-            set_body_cursor(&self.browser_window, css_cursor);
++        self.cursor.css.set(css_cursor(style));
++        if self.cursor.visible.get() {
++            self.cursor.apply();
+         }
+     }
+ 
+     fn hide_cursor_until_mouse_moves(&self) {
+-        if !self.cursor_visible.replace(false) {
+-            return;
++        if self.cursor.visible.replace(false) {
++            self.cursor.apply();
+         }
+-        set_body_cursor(&self.browser_window, "none");
+     }
+ 
+     fn is_cursor_visible(&self) -> bool {
+-        self.cursor_visible.get()
++        self.cursor.visible.get()
+     }
+ 
+     fn should_auto_hide_scrollbars(&self) -> bool {
+@@ -749,8 +766,7 @@
+ 
+ fn cursor_restore_listeners(
+     browser_window: &web_sys::Window,
+-    cursor_visible: Rc<Cell<bool>>,
+-    last_cursor_css: Rc<Cell<&'static str>>,
++    cursor: Rc<WebCursor>,
+ ) -> Vec<EventListenerHandle> {
+     let mut handles = Vec::new();
+     let Some(document) = browser_window.document() else {
+@@ -758,15 +774,13 @@
+     };
+ 
+     let mut add_listener = |target: &web_sys::EventTarget, event_name: &'static str| {
+-        let browser_window = browser_window.clone();
+-        let cursor_visible = cursor_visible.clone();
+-        let last_cursor_css = last_cursor_css.clone();
++        let cursor = cursor.clone();
+         handles.push(EventListenerHandle::add(
+             target,
+             event_name,
+             move |_event: JsValue| {
+-                if !cursor_visible.replace(true) {
+-                    set_body_cursor(&browser_window, last_cursor_css.get());
++                if !cursor.visible.replace(true) {
++                    cursor.apply();
+                 }
+             },
+         ));
+@@ -799,12 +813,3 @@
+     )));
+     body.append_child(&message).ok();
+ }
+-
+-fn set_body_cursor(browser_window: &web_sys::Window, css_cursor: &str) {
+-    if let Some(document) = browser_window.document()
+-        && let Some(body) = document.body()
+-        && let Err(error) = body.style().set_property("cursor", css_cursor)
+-    {
+-        log::warn!("Failed to set cursor style: {error:?}");
+-    }
+-}
+--- a/crates/gpui_platform_web/src/window.rs
++++ b/crates/gpui_platform_web/src/window.rs
+@@ -5,7 +5,11 @@
+ use crate::platform::WebWindowLifecycle;
+ use crate::reentrant_slot::ReentrantSlot;
+ use crate::viewport::WebViewport;
+-use std::{cell::Cell, cell::RefCell, rc::Rc};
++use std::{
++    cell::Cell,
++    cell::RefCell,
++    rc::{Rc, Weak},
++};
+ 
+ use gpui::{
+     AnyWindowHandle, Bounds, Capslock, Decorations, DevicePixels, DispatchEventResult,
+@@ -107,6 +111,10 @@
+ }
+ 
+ impl WebWindow {
++    pub(crate) fn downgrade(&self) -> Weak<WebWindowInner> {
++        Rc::downgrade(&self.inner)
++    }
++
+     pub(crate) fn prepare_canvas(
+         browser_window: &web_sys::Window,
+     ) -> anyhow::Result<web_sys::HtmlCanvasElement> {
+--- /dev/null
++++ b/release_notes/fixed/web-canvas-cursor.md
+@@ -0,0 +1 @@
++gpui_platform_web: Keep cursor changes on the GPUI canvas so host page controls retain their cursor.

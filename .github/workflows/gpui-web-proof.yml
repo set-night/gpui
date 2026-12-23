@@ -1,0 +1,55 @@
+name: Independent GPUI B3 and K30 Wasm verification
+
+on:
+  push:
+    branches: [proof/web-independent-fgilg7hv-v2]
+
+permissions:
+  contents: read
+
+jobs:
+  wasm:
+    if: github.repository == 'set-night/gpui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 48
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify fork checkout and base
+        run: |
+          set -euxo pipefail
+          test "$GITHUB_REF" = refs/heads/proof/web-independent-fgilg7hv-v2
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 7f73dec971bfbb0be7742f8819d113a6368c4b44
+          git log -1 --format='%H %P %s'
+          df -h "$RUNNER_TEMP"
+          free -h
+      - name: Set up pinned gallery toolchain and Chromium
+        run: |
+          set -euxo pipefail
+          tools="$RUNNER_TEMP/gpui-tools"
+          mkdir -p "$tools/bin"
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
+          rustup toolchain install nightly-2026-11-30 --profile minimal --target wasm32-unknown-unknown --component rust-src --component rustfmt --component clippy
+          if curl -fSL --retry 2 --max-time 45 -o "$tools/wasm-bindgen.tgz"             https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz; then
+            tar -xzf "$tools/wasm-bindgen.tgz" --strip-components=1 --wildcards -C "$tools/bin" '*/wasm-bindgen'
+          else
+            test "$(df -PB1 "$RUNNER_TEMP" | awk 'NR == 2 {print $4}')" -ge 6442450944
+            test "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" -ge 6291456
+            env CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0               flock -w 20 /tmp/telegram-new-wave-build.lock               cargo +1.100.0 install --locked -j2 --root "$tools" --version 0.2.130 --bin wasm-bindgen wasm-bindgen-cli
+          fi
+          "$tools/bin/wasm-bindgen" --version | grep -Fx 'wasm-bindgen 0.2.130'
+          curl -fsSL --retry 3 --retry-all-errors --max-time 120 -o "$tools/chrome.zip"             https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/linux64/chrome-linux64.zip
+          (cd "$tools"; echo '59e3b43f8b3aaa292238fbdcfb36a93127debd53e212510dcdc2cc8812b4b57e  chrome.zip' | sha256sum -c; unzip -q chrome.zip; rm chrome.zip)
+          "$tools/chrome-linux64/chrome" --version
+          npm install --prefix "$tools" --ignore-scripts --no-audit --no-fund playwright-core@1.58.2
+          echo "$tools/bin" >> "$GITHUB_PATH"
+          echo "CHROME_BINARY=$tools/chrome-linux64/chrome" >> "$GITHUB_ENV"
+          echo "GPUI_PLAYWRIGHT=$tools/node_modules/playwright-core" >> "$GITHUB_ENV"
+      - name: Run serial exact red and separate green builds
+        run: bash .proof/run-wasm.sh
