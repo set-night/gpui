@@ -22,6 +22,11 @@ pub struct PaintedFrame {
 }
 
 impl PaintedFrame {
+    #[doc(hidden)]
+    pub fn h17_quad_bytes(&self) -> usize {
+        self.quads.capacity() * size_of::<Quad>()
+    }
+
     /// Replaces the record with what `scene` paints, reusing its memory.
     ///
     /// Returns `false` and invalidates the previous record if the scene has outside content

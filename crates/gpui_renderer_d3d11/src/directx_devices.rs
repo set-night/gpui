@@ -164,10 +164,23 @@ fn get_device(
     } else {
         D3D11_CREATE_DEVICE_BGRA_SUPPORT
     };
+    let force_warp = std::env::var_os("H17_EXPLICIT_WARP").is_some();
+    let (adapter, driver_type) = if force_warp {
+        println!("H17 requesting D3D11CreateDevice(D3D_DRIVER_TYPE_WARP)");
+        (
+            None,
+            windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP,
+        )
+    } else {
+        (
+            Some(adapter.cast::<windows::Win32::Graphics::Dxgi::IDXGIAdapter>()?),
+            D3D_DRIVER_TYPE_UNKNOWN,
+        )
+    };
     unsafe {
         D3D11CreateDevice(
-            adapter,
-            D3D_DRIVER_TYPE_UNKNOWN,
+            adapter.as_ref(),
+            driver_type,
             HMODULE::default(),
             device_flags,
             // 4x MSAA is required for Direct3D Feature Level 10.1 or better
