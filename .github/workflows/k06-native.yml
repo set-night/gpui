@@ -1,0 +1,65 @@
+name: K06 native mixed-script text decoration parity
+
+on:
+  push:
+    branches: [proof/k06-mixed-script-decorations]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_BUILD_JOBS: '2'
+
+jobs:
+  decoration-parity:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, windows-2022]
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: ./.github/actions/linux-deps
+        if: runner.os == 'Linux'
+      - name: Configure Linux headless Vulkan
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -m 700 -p "$RUNNER_TEMP/gpui-xdg"
+          printf 'XDG_RUNTIME_DIR=%s\n' "$RUNNER_TEMP/gpui-xdg" >> "$GITHUB_ENV"
+          printf 'WGPU_BACKEND=vulkan\n' >> "$GITHUB_ENV"
+      - name: Verify the Metal compiler
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+          xcrun metal --version
+      - name: Verify the candidate and regress the painter only
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc -Vv
+          git log -3 --format='%H %s'
+          pattern=mixed_script_decorations_match_across_background_run_boundaries
+          cargo test --locked -p gpui_visual_tests --features test-support --test invariants "$pattern" -- --exact
+          git restore --source HEAD~2 -- crates/gpui/src/text_system/line.rs
+          set +e
+          cargo test --locked -p gpui_visual_tests --features test-support --test invariants "$pattern" -- --exact 2>&1 | tee "$RUNNER_TEMP/k06-red.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          git restore --source HEAD~1 -- crates/gpui/src/text_system/line.rs
+          test "$result" -eq 101
+          grep -E 'decoration pixels at 1x .*pixels differ' "$RUNNER_TEMP/k06-red.log"
+      - name: Save the failing and expected images
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: k06-${{ runner.os }}
+          path: target/tmp/visual_invariants/*.png
+          if-no-files-found: warn
