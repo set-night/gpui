@@ -1,0 +1,141 @@
+--- a/crates/gpui_platform_windows/src/window/tests/input.rs
++++ b/crates/gpui_platform_windows/src/window/tests/input.rs
+@@ -1058,3 +1058,138 @@
+     );
+     Ok(())
+ }
++
++#[test]
++fn custom_caption_side_resize_stops_at_the_client_edge() -> anyhow::Result<()> {
++    use super::private_desktop;
++    use anyhow::Context as _;
++    use gpui::{
++        Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, WindowControlArea,
++        div,
++    };
++    use std::cell::Cell;
++    use windows::Win32::{Foundation::RECT, UI::HiDpi::GetDpiForWindow};
++
++    struct Caption(Rc<Cell<(usize, usize)>>);
++
++    impl Render for Caption {
++        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++            let downs = self.0.clone();
++            let ups = self.0.clone();
++            div()
++                .size_full()
++                .on_mouse_down(MouseButton::Left, move |_, _, _| {
++                    let (down, up) = downs.get();
++                    downs.set((down + 1, up));
++                })
++                .on_mouse_up(MouseButton::Left, move |_, _, _| {
++                    let (down, up) = ups.get();
++                    ups.set((down, up + 1));
++                })
++                .child(
++                    div()
++                        .ml(px(48.))
++                        .w(px(160.))
++                        .h(px(38.))
++                        .window_control_area(WindowControlArea::Drag),
++                )
++        }
++    }
++
++    let pack =
++        |x: i32, y: i32| LPARAM((u32::from(x as u16) | (u32::from(y as u16) << 16)) as isize);
++    let _desktop = private_desktop()?;
++    let platform = Rc::new(WindowsPlatform::for_window_tests()?);
++    inspect_window_on(
++        platform,
++        WindowBounds::Windowed,
++        None,
++        async move |cx, hwnd, _| {
++            let events = Rc::new(Cell::new((0, 0)));
++            // SAFETY: The HWND is live on this UI thread.
++            let native_dpi = unsafe { GetDpiForWindow(hwnd) };
++            for (index, dpi) in [native_dpi, 120, 144].into_iter().enumerate() {
++                let mut frame = RECT::default();
++                if index != 0 {
++                    // SAFETY: The receiving HWND is live, and frame stays alive during both calls.
++                    unsafe {
++                        GetWindowRect(hwnd, &mut frame)?;
++                        SendMessageW(
++                            hwnd,
++                            WM_DPICHANGED,
++                            Some(WPARAM((dpi | (dpi << 16)) as usize)),
++                            Some(LPARAM(&raw const frame as isize)),
++                        );
++                    }
++                    cx.foreground_executor().spawn(async {}).await;
++                }
++                let scale = cx.update(|window, cx| {
++                    window.replace_root(cx, |_, _| Caption(events.clone()));
++                    window.draw(cx).clear(cx);
++                    window.scale_factor()
++                })?;
++                anyhow::ensure!(scale == dpi as f32 / 96., "GPUI scale {scale} at {dpi} DPI");
++
++                let mut client = RECT::default();
++                let mut origin = POINT::default();
++                // SAFETY: These queries use the live test window and writable geometry.
++                unsafe {
++                    GetWindowRect(hwnd, &mut frame)?;
++                    GetClientRect(hwnd, &mut client)?;
++                    ClientToScreen(hwnd, &mut origin).ok()?;
++                }
++                let send = |message, wparam, x, y| {
++                    // SAFETY: These messages are addressed to the test HWND and carry integers.
++                    unsafe {
++                        SendMessageW(hwnd, message, Some(WPARAM(wparam)), Some(pack(x, y))).0 as u32
++                    }
++                };
++                let hit = |x, y| send(WM_NCHITTEST, 0, x, y);
++                send(WM_MOUSEMOVE, 0, 0, 100);
++                let center = (frame.left + frame.right) / 2;
++                let first_client_y = (frame.top..frame.top + 25)
++                    .find(|&y| hit(center, y) == HTCLIENT)
++                    .context("missing the client area below the top resize strip")?;
++                let top_y = first_client_y - 1;
++                for (x, expected) in [
++                    (frame.left + 1, HTTOPLEFT),
++                    (center, HTTOP),
++                    (frame.right - 2, HTTOPRIGHT),
++                ] {
++                    anyhow::ensure!(
++                        hit(x, top_y) == expected,
++                        "top resize hit at {dpi} DPI, x={x}"
++                    );
++                }
++
++                let before = events.get();
++                for (outside, inside, edge) in
++                    [(-1, 0, HTLEFT), (client.right, client.right - 1, HTRIGHT)]
++                {
++                    let y = first_client_y - origin.y;
++                    anyhow::ensure!(
++                        hit(origin.x + outside, first_client_y) == edge,
++                        "native side hit at {dpi} DPI"
++                    );
++                    let result = hit(origin.x + inside, first_client_y);
++                    anyhow::ensure!(
++                        result == HTCLIENT,
++                        "side hit test inside client at {dpi} DPI, client x={inside}: got {result}, expected {HTCLIENT}"
++                    );
++                    send(WM_MOUSEMOVE, 0, inside, y);
++                    send(WM_LBUTTONDOWN, MK_LBUTTON.0 as usize, inside, y);
++                    send(WM_LBUTTONUP, 0, inside, y);
++                }
++                anyhow::ensure!(
++                    events.get() == (before.0 + 2, before.1 + 2),
++                    "client mouse events at {dpi} DPI: before={before:?}, after={:?}",
++                    events.get()
++                );
++                eprintln!(
++                    "DPI {dpi}: top and both side edges preserve the client press and release"
++                );
++            }
++            Ok(())
++        },
++    )?
++}

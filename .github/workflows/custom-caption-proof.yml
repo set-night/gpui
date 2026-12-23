@@ -1,0 +1,33 @@
+name: Win32 custom-caption side hit test red and green
+
+on:
+  push:
+    branches: [proof/win-caption-resize-52yapd37-red-green-v3]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_BUILD_JOBS: '2'
+  CARGO_TERM_COLOR: never
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact base
+        shell: pwsh
+        run: |
+          $base = git rev-parse HEAD^
+          if ($LASTEXITCODE -ne 0 -or $base -ne '7f73dec971bfbb0be7742f8819d113a6368c4b44') { exit 1 }
+          if ((Get-Item .).PSDrive.Free -lt 6GB) { throw 'Workspace volume has less than 6 GiB free' }
+      - name: Run native regression and nearby controls
+        shell: pwsh
+        run: ./.proof/run.ps1
