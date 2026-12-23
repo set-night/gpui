@@ -1,0 +1,77 @@
+name: C7 exact Linux Cargo alpha proof
+on:
+  push:
+    branches: ['proof/c7-alpha-cargo-*']
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  GPUI_HEADLESS: '1'
+  CARGO_TERM_COLOR: never
+jobs:
+  cargo-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: ./.github/actions/linux-deps
+      - uses: ./.github/actions/ci-setup
+      - name: Record exact revisions and stage the independent probe
+        shell: bash
+        run: |
+          git log -3 --format='%H %T %s'
+          proof=$(git rev-parse HEAD)
+          candidate=$(git rev-parse HEAD^)
+          base=$(git rev-parse HEAD^^)
+          test "$base" = 7f73dec971bfbb0be7742f8819d113a6368c4b44
+          printf 'PROOF=%s\nCANDIDATE=%s\nBASE=%s\n' "$proof" "$candidate" "$base" >> "$GITHUB_ENV"
+          git diff --binary "$base" "$candidate" | sha256sum
+          cp crates/gpui/tests/c7_alpha_proof.rs "$RUNNER_TEMP/"
+          git restore --source=HEAD -- .cargo/config.toml
+          git checkout --detach "$candidate"
+          test -z "$(git status --porcelain)"
+          rustc -vV
+          cargo --version
+      - name: Red on current telegram with the candidate regression assertions
+        shell: bash
+        run: |
+          git restore --source="$BASE" -- crates/gpui/src/color.rs release_notes/fixed/unpremultiply-half-values.md
+          test "$(git diff --name-only "$BASE")" = crates/gpui/src/assets.rs
+          set +e
+          cargo test --locked -j 4 -p gpui --lib assets::tests -- --nocapture 2>&1 | tee "$RUNNER_TEMP/red-assets.log"
+          code=${PIPESTATUS[0]}
+          set -e
+          test "$code" -eq 101
+          grep -F 'transparent_readback_matches_each_channel_at_every_alpha ... FAILED' "$RUNNER_TEMP/red-assets.log"
+          grep -F 'unpremultiplying_rounds_to_the_nearest_channel_value ... FAILED' "$RUNNER_TEMP/red-assets.log"
+          grep -F '4 passed; 2 failed' "$RUNNER_TEMP/red-assets.log"
+          cp "$RUNNER_TEMP/c7_alpha_proof.rs" crates/gpui/tests/
+          set +e
+          cargo test --locked -j 4 -p gpui --test c7_alpha_proof table_scalar_and_rgba_swap_match_the_byte_oracle -- --nocapture 2>&1 | tee "$RUNNER_TEMP/red-oracle.log"
+          code=${PIPESTATUS[0]}
+          set -e
+          test "$code" -eq 101
+          grep -F 'first (channel, alpha, actual, expected) = Some((1, 2, 127, 128))' "$RUNNER_TEMP/red-oracle.log"
+          grep -E '^  left: 126$' "$RUNNER_TEMP/red-oracle.log"
+      - name: Green on the exact candidate tree
+        shell: bash
+        run: |
+          rm crates/gpui/tests/c7_alpha_proof.rs
+          git restore --source="$CANDIDATE" -- crates/gpui/src/color.rs release_notes/fixed/unpremultiply-half-values.md
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -z "$(git status --porcelain)"
+          cargo fmt -p gpui --check
+          ./script/release-notes check
+          cargo test --locked -j 4 -p gpui --lib assets::tests -- --nocapture
+          cargo test --locked -j 4 -p gpui --lib svg_renderer::tests
+      - name: Green with independent parity probe
+        shell: bash
+        run: |
+          cp "$RUNNER_TEMP/c7_alpha_proof.rs" crates/gpui/tests/
+          git diff --exit-code
+          cargo test --locked -j 4 -p gpui --test c7_alpha_proof -- --nocapture
