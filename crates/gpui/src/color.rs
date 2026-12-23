@@ -30,11 +30,12 @@ pub fn swap_rgba_pa_to_bgra(color: &mut [u8]) {
 }
 
 pub(crate) fn unpremultiply(color: &mut [u8]) {
-    if color[3] > 0 && color[3] < 255 {
-        let a = color[3] as f32 / 255.;
-        color[0] = (color[0] as f32 / a).round() as u8;
-        color[1] = (color[1] as f32 / a).round() as u8;
-        color[2] = (color[2] as f32 / a).round() as u8;
+    let alpha = u16::from(color[3]);
+    if (1..255).contains(&alpha) {
+        for channel in &mut color[..3] {
+            let scaled = (u16::from(*channel) * 255 + alpha / 2) / alpha;
+            *channel = scaled.min(255) as u8;
+        }
     }
 }
 

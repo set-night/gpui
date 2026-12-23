@@ -440,10 +440,21 @@ mod tests {
             .flat_map(|alpha| (0..=255u8).flat_map(move |c| [c, !c, c.rotate_left(3), alpha]))
             .collect();
         let image = BgraImage::from_premultiplied_bgra(256, 256, pixels.clone()).unwrap();
-        for pixel in pixels.chunks_exact_mut(4) {
-            crate::color::unpremultiply(pixel);
+        for [channels @ .., alpha] in pixels.as_chunks_mut::<4>().0 {
+            if (1..255).contains(alpha) {
+                for channel in channels {
+                    *channel = (f64::from(*channel) * 255.0 / f64::from(*alpha)).round() as u8;
+                }
+            }
         }
-        assert_eq!(image.as_bytes(), pixels);
+        for (index, (actual, expected)) in image
+            .pixels()
+            .iter()
+            .zip(pixels.as_chunks::<4>().0)
+            .enumerate()
+        {
+            assert_eq!(actual, expected, "pixel {index}");
+        }
     }
 
     #[test]
@@ -458,8 +469,13 @@ mod tests {
 
     #[test]
     fn unpremultiplying_rounds_to_the_nearest_channel_value() {
-        let image = BgraImage::from_premultiplied_bgra(2, 1, vec![1, 1, 1, 1, 2, 0, 7, 7]).unwrap();
-        assert_eq!(image.pixels(), &[[255, 255, 255, 1], [73, 0, 255, 7]]);
+        let image =
+            BgraImage::from_premultiplied_bgra(3, 1, vec![1, 1, 1, 1, 2, 0, 7, 7, 1, 0, 2, 2])
+                .unwrap();
+        assert_eq!(
+            image.pixels(),
+            &[[255, 255, 255, 1], [73, 0, 255, 7], [128, 0, 255, 2]]
+        );
     }
 
     #[test]
