@@ -1,4 +1,9 @@
-use super::*;
+use super::DirectWriteTextSystem;
+use anyhow::Result;
+use gpui::{
+    Font, FontFeatureTag, FontFeatures, FontRun, FontWeight, LineLayout, PlatformTextSystem, font,
+    px,
+};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     hint::black_box,
@@ -83,6 +88,7 @@ fn directwrite_typography_residency_proof() -> Result<()> {
         single(hot_id).runs[0].glyphs[0].id,
         single(plain_id).runs[0].glyphs[0].id
     );
+    let exact_reference = format!("{:?}", mixed(hot_id));
     let mut initial = DefaultHasher::new();
     layout_fingerprint(&mixed(hot_id), &mut initial);
     let initial = initial.finish();
@@ -100,7 +106,7 @@ fn directwrite_typography_residency_proof() -> Result<()> {
                 ..font("GpuiTestFeatures")
             },
             "weight" => Font {
-                weight: FontWeight(variant as f32),
+                weight: FontWeight(100.0 + variant as f32),
                 ..font("Arial")
             },
             _ => anyhow::bail!("unknown font variant kind"),
@@ -118,6 +124,7 @@ fn directwrite_typography_residency_proof() -> Result<()> {
     let mut revisited = DefaultHasher::new();
     layout_fingerprint(&mixed(hot_id), &mut revisited);
     assert_eq!(revisited.finish(), initial);
+    assert_eq!(format!("{:?}", mixed(hot_id)), exact_reference);
     let mut hot_batches = Vec::new();
     let allocations_before = CREATED.load(Ordering::Relaxed);
     for _ in 0..9 {
@@ -129,6 +136,33 @@ fn directwrite_typography_residency_proof() -> Result<()> {
     }
     let hot_allocations = CREATED.load(Ordering::Relaxed) - allocations_before;
     hot_batches.sort_unstable();
+
+    let mut many_runs = Vec::new();
+    for variant in 1..=96 {
+        many_runs.push(FontRun {
+            font_id: fonts.font_id(&Font {
+                features: FontFeatures::new([(ss01, variant % 2), (cv01, variant + 4096)]),
+                ..font("GpuiTestFeatures")
+            })?,
+            len: 1,
+        });
+    }
+    let many = fonts.layout_line(&"k".repeat(many_runs.len()), px(16.), &many_runs);
+    let expected = [
+        single(plain_id).runs[0].glyphs[0].id,
+        single(hot_id).runs[0].glyphs[0].id,
+    ];
+    assert_eq!(
+        many.runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter())
+            .map(|glyph| glyph.id)
+            .collect::<Vec<_>>(),
+        (1..=many_runs.len())
+            .map(|index| expected[index % 2])
+            .collect::<Vec<_>>(),
+    );
+    println!("H22_TEXT {exact_reference} {many:?}");
     println!(
         "H22_METRICS {} {} {} {} {} {} {} {:016x} {:016x}",
         variant_count,

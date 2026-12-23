@@ -77,14 +77,16 @@ def probe(binary, variant_kind, variants, every):
     rows = [line.split("H22_METRICS ", 1)[1].split() for line in result.stdout.splitlines() if "H22_METRICS " in line]
     assert len(rows) == 1, result.stdout
     row = rows[0]
-    return tuple(map(int, row[:7])) + tuple(row[7:])
+    text = [line for line in result.stdout.splitlines() if line.startswith("H22_TEXT ")]
+    assert len(text) == 1, result.stdout
+    return tuple(map(int, row[:7])) + tuple(row[7:]) + (text[0],)
 
 
 def main():
     original = build(
         "7f73dec971bfbb0be7742f8819d113a6368c4b44",
         "original",
-        "state.fonts.iter().chain(state.emoji_font.get().and_then(Option::as_ref)).map(|font| font.features.as_raw()).collect::<FxHashSet<_>>().len()",
+        "state.fonts.iter().chain(state.emoji_font.get().and_then(Option::as_ref)).map(|font| windows::core::Interface::as_raw(&font.features)).collect::<gpui_util::collections::FxHashSet<_>>().len()",
     )
     candidate = build("bb01b564bb07ea37a6a455c915beae49cbb1571d", "candidate", "state.typography.len()")
     for variant_kind, variants, every in [
@@ -99,21 +101,32 @@ def main():
             for index in ([0, 1] if sample % 2 == 0 else [1, 0]):
                 label, binary = [("original", original), ("candidate", candidate)][index]
                 row = probe(binary, variant_kind, variants, every)
-                print(variant_kind, label, sample, *row, flush=True)
+                print(variant_kind, label, sample, *row[:9], flush=True)
                 groups[index].append(row)
-        assert len({(row[7], row[8]) for group in groups for row in group}) == 1
+        assert len({row[7:] for group in groups for row in group}) == 1
         for label, group in zip(["original", "candidate"], groups):
             print("H22_MEDIAN", variant_kind, label, *[statistics.median(row[i] for row in group) for i in range(7)], flush=True)
         assert all(row[2] <= 64 and row[5] == 0 for row in groups[1])
         if variants > 64:
             assert all(row[2] > 64 for row in groups[0])
+    failures = {}
     for label, binary in [("original", original), ("candidate", candidate)]:
         print(f"DirectWrite regression suite on {label}", flush=True)
-        subprocess.run(
+        result = subprocess.run(
             [str(binary), "direct_write::tests::", "--test-threads=1"],
-            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
             timeout=240,
         )
+        print(result.stdout, flush=True)
+        failures[label] = {
+            line.split()[1] for line in result.stdout.splitlines() if line.startswith("test ") and line.endswith(" ... FAILED")
+        }
+        assert (result.returncode == 0 or failures[label]) and "test result:" in result.stdout
+        if label == "candidate":
+            assert "old_font_ids_recreate_typography_after_many_font_selections ... ok" in result.stdout
+    assert failures["candidate"] == failures["original"], failures
 
 
 if __name__ == "__main__":
