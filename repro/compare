@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+destination=$1
+before=$(realpath "$2")
+after=$(realpath "$3")
+dir=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "$destination"
+iteration=0
+order=(before after after before)
+if [[ ${REVERSE:-0} == 1 ]]; then
+    iteration=4
+    order=(after before before after)
+fi
+for label in "${order[@]}"; do
+    iteration=$((iteration+1))
+    binary=$before
+    if [[ $label == after ]]; then binary=$after;fi
+    prefix="$destination/$iteration-$label"
+    echo "round $iteration $label"
+    TRACE_PIXEL=1 "$dir/with-x11" "$binary" 4096 2160 ppppeeeepppp ppppeeeepppp >"$prefix-dual.log" 2>&1
+    TRACE_PIXEL=1 "$dir/with-x11" "$binary" 3840 2160 ppppeeeepppp >"$prefix-under.log" 2>&1
+    active=$(printf 'e%.0s' {1..24})
+    alternating=$(printf 'ep%.0s' {1..24})
+    "$dir/with-x11" "$binary" 4096 2160 "pppp${active}pppp" >"$prefix-steady.log" 2>&1
+    "$dir/with-x11" "$binary" 4096 2160 "pppp${alternating}ppp" >"$prefix-alternating.log" 2>&1
+    for width in 1280 1920 2560 3840; do
+        "$dir/with-x11" "$binary" "$width" "$((width*9/16))" "pppp${alternating}ppp" >"$prefix-budget$width.log" 2>&1
+    done
+done

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+destination=$1
+before=$(realpath "$2")
+after=$(realpath "$3")
+dir=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "$destination"
+printf 'round,variant,peak_kib,user_sec,system_sec,elapsed_sec\n' >"$destination/peak.csv"
+round=0
+for variant in before after after before; do
+    round=$((round+1))
+    binary=$before
+    if [[ $variant == after ]];then binary=$after;fi
+    "$dir/with-x11" /usr/bin/time -a -o "$destination/peak.csv" -f "$round,$variant,%M,%U,%S,%e" "$binary" 4096 2160 ppppeeeepppp ppppeeeepppp >"$destination/$round-$variant.log" 2>&1
+done
+cat "$destination/peak.csv"

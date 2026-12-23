@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+ulimit -c 0
+unset WAYLAND_DISPLAY WAYLAND_SOCKET GPUI_HEADLESS DISPLAY DBUS_SESSION_BUS_ADDRESS
+export XDG_SESSION_TYPE=x11 LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 OMP_NUM_THREADS=1
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/gpui-effect.XXXXXXXX")
+export XDG_RUNTIME_DIR="$scratch" XAUTHORITY="$scratch/authority"
+server=
+cleanup() {
+    if [[ -n "$server" ]]; then
+        kill "$server" 2>/dev/null || true
+        wait "$server" 2>/dev/null || true
+    fi
+    rm -rf -- "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+touch "$XAUTHORITY"
+cookie=$(mcookie)
+printf 'add :0 . %s\n' "$cookie" | xauth source -
+Xvfb -displayfd 3 -extension GLX -nolisten tcp -noreset -screen 0 4200x2300x24 -auth "$XAUTHORITY" 3>"$scratch/display" >"$scratch/xvfb.log" 2>&1 &
+server=$!
+for ((i=0; i<200; i++)); do
+    if [[ -s "$scratch/display" ]]; then break; fi
+    kill -0 "$server" 2>/dev/null || break
+    sleep .05
+done
+if ! read -r display < "$scratch/display" || [[ ! "$display" =~ ^[0-9]+$ ]]; then
+    cat "$scratch/xvfb.log" >&2
+    exit 1
+fi
+export DISPLAY=":$display"
+printf 'add %s . %s\n' "$DISPLAY" "$cookie" | xauth source -
+unset cookie
+xdpyinfo >/dev/null
+timeout 300 "$@"

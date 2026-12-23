@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+dir=$(cd "$(dirname "$0")" && pwd)
+repo=$(realpath "$1")
+out=$(realpath -m "$2")
+revision=$(cat "$dir/../base")
+mkdir -p "$out"
+work=$(mktemp -d "$out/build-XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/src"
+git -C "$repo" archive "$revision" |tar -x -C "$work/src"
+cd "$work/src"
+git apply --check "$dir/../effect-pool.patch"
+python3 -B "$dir/add-observer.py"
+export CARGO_TARGET_DIR="$work/target" CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_LTO=false CARGO_INCREMENTAL=0
+cargo tree --locked -p gpui_platform --features x11,bench-support -e normal,build,dev,features >"$work/features"
+if grep -q 'test-support' "$work/features"; then exit 1;fi
+for label in before after; do
+    if test "$label" = after; then
+        git apply "$dir/../effect-pool.patch"
+    fi
+    cargo build --locked -j 2 --release -p gpui_platform --features x11,bench-support --bench pool_window --message-format=json-render-diagnostics >"$work/build.json"
+    python3 -B - "$work/build.json" "$out/$label" <<'PY'
+import json
+import shutil
+import sys
+with open(sys.argv[1]) as file:
+    executables = [entry["executable"] for entry in map(json.loads, file) if entry.get("executable") and entry["target"]["name"] == "pool_window"]
+assert len(executables) == 1
+shutil.copy(executables[0], sys.argv[2])
+PY
+done

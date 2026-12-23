@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+dir=$(cd "$(dirname "$0")" && pwd)
+repo=$(realpath "$1")
+revision=$(cat "$dir/../base")
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+git -C "$repo" archive "$revision" |tar -x
+export GPUI_LEAK_DETECTION=1 GPUI_HEADLESS=1 LP_NUM_THREADS=1
+export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+export XDG_RUNTIME_DIR="$work/run"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+target=effect_pool_returns_to_budget_on_the_first_frame_without_effects
+cargo test --locked -j 2 -p gpui_renderer_wgpu --lib -- --test-threads=1
+git apply "$dir/regression-only.patch"
+if cargo test --locked -j 2 -p gpui_renderer_wgpu --lib "$target" -- --test-threads=1 >red.log 2>&1; then
+    echo "Expected the regression test to fail on the original source" >&2
+    exit 1
+fi
+grep -A1 'left: 2' red.log
+grep -q 'right: 1' red.log
+git apply --reverse "$dir/regression-only.patch"
+git apply "$dir/../effect-pool.patch"
+cargo test --locked -j 2 -p gpui_renderer_wgpu --lib -- --test-threads=1
+cargo test --locked -j 2 -p gpui_platform --test renderer -- --test-threads=1
+cargo test --locked -j 2 -p gpui --no-default-features --lib -- --test-threads=1
+cargo fmt -p gpui_renderer_wgpu --check
+cargo clippy --locked -j 2 -p gpui_renderer_wgpu --lib --tests -- -D warnings
+./script/release-notes check
