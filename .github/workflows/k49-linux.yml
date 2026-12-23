@@ -1,0 +1,23 @@
+name: K49 WGPU global uniform A-B
+on:
+  push:
+    branches: ['proof/k49-wgpu-global-*']
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: ./.github/actions/linux-deps
+      - run: bash script/k49/run.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: k49-wgpu-results
+          retention-days: 7
+          path: k49-results/
