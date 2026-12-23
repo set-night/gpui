@@ -2750,6 +2750,173 @@ pub(crate) mod tests {
         )?
     }
 
+    #[cfg(all(feature = "d3d11", feature = "headless-renderer"))]
+    #[test]
+    fn h17_warp_window_retention() -> anyhow::Result<()> {
+        use anyhow::ensure;
+        use gpui::{
+            DrawOutcome::{Presented, Unchanged},
+            PlatformWindow, Scene, WindowBounds,
+        };
+        use std::{
+            hint::black_box,
+            mem::ManuallyDrop,
+            rc::Rc,
+            time::{Duration, Instant},
+        };
+
+        fn scene(count: usize, offset: f32) -> Scene {
+            let mut scene = Scene::default();
+            for index in 0..count {
+                let x = offset + (index % 256) as f32 * 1.5;
+                let y = (index / 256) as f32;
+                let bounds = Bounds::new(point(px(x), px(y)), size(px(1.), px(1.))).scale(1.);
+                scene.insert_primitive(gpui::Quad {
+                    bounds,
+                    content_mask: gpui::ContentMask { bounds },
+                    background: gpui::red().into(),
+                    ..Default::default()
+                });
+            }
+            scene.finish();
+            assert_eq!(scene.quads.len(), count);
+            scene
+        }
+
+        fn private_bytes() -> anyhow::Result<u64> {
+            let result = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command"])
+                .arg(format!(
+                    "(Get-Process -Id {}).PrivateMemorySize64",
+                    std::process::id()
+                ))
+                .output()?;
+            ensure!(result.status.success(), "Get-Process failed");
+            Ok(std::str::from_utf8(&result.stdout)?.trim().parse()?)
+        }
+
+        let platform = Rc::new(crate::WindowsPlatform::new(false)?);
+        inspect_window_on(
+            platform.clone(),
+            WindowBounds::Windowed,
+            None,
+            async move |cx, hwnd, _| {
+                let inner = platform.window_for_test(hwnd).context("missing HWND")?;
+                inner.state.callbacks.request_frame.take();
+                inner.state.callbacks.resize.take();
+                let window = ManuallyDrop::new(super::WindowsWindow { inner });
+                let mode = std::env::var("H17_MODE").unwrap_or_else(|_| "memory".into());
+                ensure!(!cfg!(debug_assertions), "a Release build is required");
+                let specs = window
+                    .state
+                    .renderer
+                    .borrow()
+                    .gpu_specs()
+                    .context("missing D3D11 adapter")?;
+                println!(
+                    "H17 adapter={} software={} pid={} mode={mode}",
+                    specs.device_name,
+                    specs.is_software_emulated,
+                    std::process::id()
+                );
+                ensure!(
+                    specs.device_name.contains("Microsoft Basic Render"),
+                    "expected the Microsoft Basic Render Driver"
+                );
+                let small = scene(32, 0.);
+                let same = scene(32, 0.);
+                let changed = scene(32, 1.);
+                let large = scene(65536, 0.);
+
+                let sample = |phase: &str| -> anyhow::Result<usize> {
+                    let renderer = window.state.renderer.borrow();
+                    let crate::graphics::GraphicsRenderer::D3D11(renderer) = &*renderer else {
+                        anyhow::bail!("D3D11 window renderer required");
+                    };
+                    let bytes = renderer.h17_presented_quad_bytes();
+                    println!(
+                        "H17 phase={phase} quads_bytes={bytes} private_bytes={}",
+                        if mode == "memory" {
+                            private_bytes()?
+                        } else {
+                            0
+                        }
+                    );
+                    Ok(bytes)
+                };
+
+                ensure!(window.draw_if_changed(&small) == Presented);
+                ensure!(window.draw_if_changed(&same) == Unchanged);
+                let prepared = sample("prepared")?;
+                if mode == "small" {
+                    let mut timings = Vec::new();
+                    for _ in 0..9 {
+                        let start = Instant::now();
+                        for _ in 0..500_000 {
+                            assert_eq!(
+                                black_box(window.draw_if_changed(black_box(&same))),
+                                Unchanged
+                            );
+                        }
+                        timings.push(start.elapsed().as_nanos());
+                    }
+                    println!("H17 small_match_ns_500k={timings:?}");
+                    let start = Instant::now();
+                    for _ in 0..200 {
+                        ensure!(window.draw_if_changed(black_box(&changed)) == Presented);
+                        ensure!(window.draw_if_changed(black_box(&small)) == Presented);
+                    }
+                    println!("H17 small_present_ns_400={}", start.elapsed().as_nanos());
+                    return Ok(());
+                }
+                ensure!(window.draw_if_changed(&large) == Presented);
+                ensure!(window.draw_if_changed(&large) == Unchanged);
+                let peak = sample("peak")?;
+                ensure!(peak >= large.quads.len() * size_of::<gpui::Quad>());
+                ensure!(window.draw_if_changed(&small) == Presented);
+                ensure!(window.draw_if_changed(&same) == Unchanged);
+                let first_small = sample("first_small")?;
+
+                if mode == "alternating" {
+                    for _ in 0..12 {
+                        ensure!(window.draw_if_changed(&large) == Presented);
+                        ensure!(sample("alternating_large")? == peak);
+                        ensure!(window.draw_if_changed(&small) == Presented);
+                        ensure!(sample("alternating_small")? == peak);
+                    }
+                    return Ok(());
+                }
+
+                for _ in 0..120 {
+                    ensure!(window.draw_if_changed(&same) == Unchanged);
+                }
+                let repeated = sample("after_unchanged")?;
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+                let settled = sample("settled")?;
+                ensure!(window.draw_if_changed(&same) == Unchanged);
+                ensure!(window.draw_if_changed(&changed) == Presented);
+                ensure!(window.draw_if_changed(&changed) == Unchanged);
+                ensure!(sample("after_changed")? == prepared);
+                println!(
+                    "H17 footprint prepared={prepared} peak={peak} first_small={first_small} repeated={repeated} settled={settled}"
+                );
+                if let Ok(expected) = std::env::var("H17_EXPECT") {
+                    ensure!(
+                        settled
+                            == if expected == "trimmed" {
+                                prepared
+                            } else {
+                                peak
+                            }
+                    );
+                }
+                Ok(())
+            },
+        )?
+    }
+
     #[cfg(feature = "d3d11")]
     #[test]
     fn a_scene_the_window_shows_is_not_presented_again() -> anyhow::Result<()> {
