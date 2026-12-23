@@ -1,0 +1,37 @@
+name: E7 Linux file picker cancellation proof
+
+on:
+  push:
+    branches: [proof/e7-linux-yRZnlp]
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    if: github.repository == 'set-night/gpui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: ./.github/actions/linux-deps
+      - name: Install isolated session tools and Rust
+        run: |
+          sudo apt-get install -y --no-install-recommends dbus-daemon python3-dbus python3-gi xvfb xauth
+          timeout -k 5s 180s rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
+      - name: Compare exact baseline and patch with mock portal
+        run: bash .github/e7-proof/run.sh "$PWD" "$RUNNER_TEMP/e7-evidence"
+      - name: Preserve evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: e7-linux-evidence
+          path: ${{ runner.temp }}/e7-evidence/
+          if-no-files-found: warn
+          retention-days: 30

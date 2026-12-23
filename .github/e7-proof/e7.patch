@@ -1,0 +1,103 @@
+--- a/crates/gpui_platform_linux/src/linux/platform.rs
++++ b/crates/gpui_platform_linux/src/linux/platform.rs
+@@ -64,6 +64,21 @@
+ const FILE_PICKER_PORTAL_MISSING: &str =
+     "Couldn't open file picker due to missing xdg-desktop-portal implementation.";
+ 
++#[cfg(any(feature = "wayland", feature = "x11"))]
++async fn file_picker_parent<T>(
++    sender: &oneshot::Sender<T>,
++    identifier: futures::future::BoxFuture<'static, Option<ashpd::WindowIdentifier>>,
++) -> std::result::Result<Option<ashpd::WindowIdentifier>, ()> {
++    if sender.is_canceled() {
++        return Err(());
++    }
++    let identifier = identifier.await;
++    if sender.is_canceled() {
++        return Err(());
++    }
++    Ok(identifier)
++}
++
+ #[derive(Default)]
+ pub(crate) struct PlatformHandlers {
+     pub(crate) open_urls: Option<Box<dyn FnMut(Vec<String>)>>,
+@@ -841,6 +856,9 @@
+         #[cfg(any(feature = "wayland", feature = "x11"))]
+         self.foreground_executor()
+             .spawn(async move {
++                let Ok(identifier) = file_picker_parent(&done_tx, identifier).await else {
++                    return;
++                };
+                 let title = if options.directories {
+                     "Open Folder"
+                 } else {
+@@ -848,7 +866,7 @@
+                 };
+ 
+                 let request = match ashpd::desktop::file_chooser::OpenFileRequest::default()
+-                    .identifier(identifier.await)
++                    .identifier(identifier)
+                     .modal(true)
+                     .title(title)
+                     .accept_label(options.prompt.as_ref().map(gpui::SharedString::as_str))
+@@ -906,9 +924,12 @@
+                 let suggested_name = suggested_name.map(|s| s.to_owned());
+ 
+                 async move {
++                    let Ok(identifier) = file_picker_parent(&done_tx, identifier).await else {
++                        return;
++                    };
+                     let mut request_builder =
+                         ashpd::desktop::file_chooser::SaveFileRequest::default()
+-                            .identifier(identifier.await)
++                            .identifier(identifier)
+                             .modal(true)
+                             .title("Save File")
+                             // The portal is another process, with its own working directory.
+@@ -2097,6 +2118,41 @@
+         assert_eq!(pinch_delta(4.0, 3.0), -0.25);
+     }
+ 
++    #[cfg(any(feature = "wayland", feature = "x11"))]
++    #[test]
++    fn file_picker_skips_portal_when_receiver_is_dropped_before_dispatch() {
++        let (sender, receiver) = oneshot::channel::<()>();
++        drop(receiver);
++
++        let parent = Box::pin(std::future::ready(None));
++        assert!(futures::executor::block_on(file_picker_parent(&sender, parent)).is_err());
++    }
++
++    #[cfg(any(feature = "wayland", feature = "x11"))]
++    #[test]
++    fn file_picker_skips_portal_when_receiver_is_dropped_during_parent_export() {
++        use futures::{FutureExt as _, task::noop_waker_ref};
++        use std::{future::Future as _, task::Context};
++
++        let (sender, receiver) = oneshot::channel::<()>();
++        let (exported, identifier) = oneshot::channel();
++        let mut preparation = Box::pin(file_picker_parent(
++            &sender,
++            Box::pin(async { identifier.await.unwrap() }),
++        ));
++        let mut context = Context::from_waker(noop_waker_ref());
++        assert!(preparation.as_mut().poll(&mut context).is_pending());
++
++        drop(receiver);
++        assert!(preparation.as_mut().poll(&mut context).is_pending());
++        exported.send(None).unwrap();
++        assert!(
++            preparation
++                .now_or_never()
++                .is_some_and(|result| result.is_err())
++        );
++    }
++
+     #[test]
+     fn power_mode_callbacks_can_reenter_and_replace_themselves() -> anyhow::Result<()> {
+         let event_loop = EventLoop::<()>::try_new()?;
+--- /dev/null
++++ b/release_notes/fixed/linux-cancel-pending-file-picker.md
+@@ -0,0 +1 @@
++gpui_platform_linux: Open and Save dialogs no longer appear if the application cancels the request before it is sent to the desktop portal.
