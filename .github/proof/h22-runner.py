@@ -19,7 +19,7 @@ def build(revision, label, count_expression):
     assert content.count(needle) == 1
     content = content.replace(
         needle,
-        needle + "\n        direct_write_residency_proof::CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);",
+        needle + "\n        #[cfg(test)]\n        direct_write_residency_proof::CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);",
     )
     direct.write_text(
         content + '\n#[cfg(test)]\n#[path = "direct_write_residency_proof.rs"]\nmod direct_write_residency_proof;\n',
@@ -50,7 +50,7 @@ def build(revision, label, count_expression):
     return binary
 
 
-def probe(binary, variants, every):
+def probe(binary, variant_kind, variants, every):
     result = subprocess.run(
         [
             str(binary),
@@ -59,7 +59,12 @@ def probe(binary, variants, every):
             "--ignored",
             "--nocapture",
         ],
-        env={**os.environ, "GPUI_H22_VARIANTS": str(variants), "GPUI_H22_DISPLAY_EVERY": str(every)},
+        env={
+            **os.environ,
+            "GPUI_H22_VARIANT_KIND": variant_kind,
+            "GPUI_H22_VARIANTS": str(variants),
+            "GPUI_H22_DISPLAY_EVERY": str(every),
+        },
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         check=False,
@@ -77,22 +82,28 @@ def probe(binary, variants, every):
 
 def main():
     original = build(
-        "HEAD~2",
+        "7f73dec971bfbb0be7742f8819d113a6368c4b44",
         "original",
-        "state.fonts.len() + usize::from(state.emoji_font.get().is_some_and(Option::is_some))",
+        "state.fonts.iter().chain(state.emoji_font.get().and_then(Option::as_ref)).map(|font| font.features.as_raw()).collect::<FxHashSet<_>>().len()",
     )
-    candidate = build("HEAD^", "candidate", "state.typography.len()")
-    for variants, every in [(32, 1), (256, 1), (2048, 1), (2048, 16)]:
+    candidate = build("bb01b564bb07ea37a6a455c915beae49cbb1571d", "candidate", "state.typography.len()")
+    for variant_kind, variants, every in [
+        ("features", 32, 1),
+        ("features", 256, 1),
+        ("features", 2048, 1),
+        ("features", 2048, 16),
+        ("weight", 256, 1),
+    ]:
         groups = [[], []]
         for sample in range(5):
             for index in ([0, 1] if sample % 2 == 0 else [1, 0]):
                 label, binary = [("original", original), ("candidate", candidate)][index]
-                row = probe(binary, variants, every)
-                print(label, sample, *row, flush=True)
+                row = probe(binary, variant_kind, variants, every)
+                print(variant_kind, label, sample, *row, flush=True)
                 groups[index].append(row)
         assert len({(row[7], row[8]) for group in groups for row in group}) == 1
         for label, group in zip(["original", "candidate"], groups):
-            print("H22_MEDIAN", label, *[statistics.median(row[i] for row in group) for i in range(7)], flush=True)
+            print("H22_MEDIAN", variant_kind, label, *[statistics.median(row[i] for row in group) for i in range(7)], flush=True)
         assert all(row[2] <= 64 and row[5] == 0 for row in groups[1])
         if variants > 64:
             assert all(row[2] > 64 for row in groups[0])

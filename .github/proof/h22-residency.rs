@@ -36,6 +36,7 @@ fn layout_fingerprint(layout: &LineLayout, fingerprint: &mut DefaultHasher) {
 #[test]
 #[ignore]
 fn directwrite_typography_residency_proof() -> Result<()> {
+    let variant_kind = std::env::var("GPUI_H22_VARIANT_KIND")?;
     let variant_count: usize = std::env::var("GPUI_H22_VARIANTS")?.parse()?;
     let display_every: usize = std::env::var("GPUI_H22_DISPLAY_EVERY")?.parse()?;
     let fonts = DirectWriteTextSystem::new()?;
@@ -93,9 +94,16 @@ fn directwrite_typography_residency_proof() -> Result<()> {
     let allocations_before = CREATED.load(Ordering::Relaxed);
     let started = Instant::now();
     for variant in 1..=variant_count {
-        let descriptor = Font {
-            features: FontFeatures::new([(ss01, variant as u32 % 2), (cv01, variant as u32)]),
-            ..font("GpuiTestFeatures")
+        let descriptor = match variant_kind.as_str() {
+            "features" => Font {
+                features: FontFeatures::new([(ss01, variant as u32 % 2), (cv01, variant as u32)]),
+                ..font("GpuiTestFeatures")
+            },
+            "weight" => Font {
+                weight: FontWeight(variant as f32),
+                ..font("Arial")
+            },
+            _ => anyhow::bail!("unknown font variant kind"),
         };
         let variant_id = fonts.font_id(&descriptor)?;
         variant_id.hash(&mut fingerprint);
