@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "layer-reconfigure-proof"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+gpui = { path = "../../crates/gpui", default-features = false }
+gpui_platform = { path = "../../crates/gpui_platform", default-features = false, features = ["wayland"] }
+
+[[bin]]
+name = "layer-reconfigure"
+path = "probe.rs"
