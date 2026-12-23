@@ -1,0 +1,28 @@
+name: K10 synthetic keyboard baseline
+on:
+  push:
+    branches: [proof/k10-linux-uopcqpi0]
+permissions:
+  contents: read
+jobs:
+  linux:
+    if: github.repository == 'set-night/gpui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.0'
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: ./.github/actions/linux-deps
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - run: bash .github/k10-proof/run.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: ${{ !cancelled() }}
+        with:
+          name: k10-linux-raw
+          path: ${{ runner.temp }}/k10-evidence/
+          if-no-files-found: error
+          retention-days: 30
