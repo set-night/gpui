@@ -1,0 +1,19 @@
+Base: 7f73dec971bfbb0be7742f8819d113a6368c4b44
+Patch SHA-256: cc8a06e88c68dc48496c826964c3f1670259b00b135b78cc388a7fb1c0e13341
+
+Baseline
+PASS 56 px slash sample centered at 600 × 600
+FAIL 56 px slash sample centered at 320 × 600
+FAIL 56 px slash sample centered at 800 × 720
+FAIL last two 240 px sample borders available after scrolling at 320 × 240
+FAIL wheel changes the visible portion at 320 × 240
+
+Patched
+PASS 56 px slash sample centered at 600 × 600
+PASS 56 px slash sample centered at 320 × 600
+PASS 56 px slash sample centered at 800 × 720
+PASS last two 240 px sample borders available after scrolling at 320 × 240
+PASS wheel changes the visible portion at 320 × 240
+PASS default and restored 600 × 600 frames match baseline
+PASS slash pixels match the baseline in the narrow window
+PASS slash pixels match the baseline in the large window
