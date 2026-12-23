@@ -1,0 +1,42 @@
+name: H17 window D3D11 WARP Release proof
+on:
+  push:
+    branches: [proof/h17-warp-i6q4fkty, proof/h17-warp-i6q4fkty-v2]
+permissions:
+  contents: read
+env:
+  CARGO_BUILD_JOBS: '2'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify baseline and SDK
+        shell: pwsh
+        run: |
+          $base = git rev-parse HEAD^
+          if ($LASTEXITCODE -ne 0 -or $base -ne '7f73dec971bfbb0be7742f8819d113a6368c4b44') { throw 'Unexpected base' }
+          if ((Get-Item .).PSDrive.Free -lt 12GB) { throw 'Less than 12 GiB on workspace volume' }
+          rustc --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, BuildNumber
+      - name: Build and run isolated scenarios on the native Windows backend
+        shell: pwsh
+        run: |
+          $filter = 'window::tests::h17_warp_window_retention'
+          cargo test --release --locked -j 2 -p gpui_platform_windows --features headless-renderer --lib --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:H17_EXPECT = 'retained'
+          foreach ($mode in 'memory', 'memory', 'pixels', 'alternating', 'small', 'small', 'small') {
+            $env:H17_MODE = $mode
+            $log = cargo test --release --locked -j 2 -p gpui_platform_windows --features headless-renderer --lib $filter -- --exact --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable result
+            $status = $LASTEXITCODE
+            $log | Out-Host
+            if ($status -ne 0 -or ($log -join "`n") -notmatch '1 passed; 0 failed') { throw "Failed scenario $mode" }
+          }

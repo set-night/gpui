@@ -738,6 +738,14 @@ impl D3D11Renderer {
         Ok(())
     }
 
+    #[cfg(feature = "headless-renderer")]
+    #[doc(hidden)]
+    pub fn h17_presented_quad_bytes(&self) -> usize {
+        self.presented
+            .as_ref()
+            .map_or(0, |(_, frame)| frame.h17_quad_bytes())
+    }
+
     /// Renders and presents a scene unless drawing is paused after device recovery.
     pub fn draw(
         &mut self,
@@ -757,6 +765,18 @@ impl D3D11Renderer {
         self.render(scene, clear_color(background_appearance))?;
         // The frame shows the tiles as they are now. Without a GPU, `render` already took these.
         self.atlas.take_changes();
+        #[cfg(feature = "headless-renderer")]
+        if scene.quads.len() == 32 && std::env::var("H17_MODE").as_deref() == Ok("pixels") {
+            use std::hash::{Hash, Hasher};
+            let image = self.read_render_target(background_appearance)?;
+            let mut hash = std::hash::DefaultHasher::new();
+            image.as_bytes().hash(&mut hash);
+            println!(
+                "H17 pixels={} bgra_hash={:016x}",
+                image.as_bytes().len() / 4,
+                hash.finish()
+            );
+        }
         if self.present()? && painted.record(scene) {
             self.presented = Some((background_appearance, painted));
         }
