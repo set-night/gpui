@@ -1,0 +1,55 @@
+name: Layer reconfigure proof
+on:
+  push:
+    branches: [proof/layer-reconfigure-d9pqzeyo-v3]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_BUILD_JOBS: '2'
+jobs:
+  sway:
+    if: github.repository == 'set-night/gpui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: ./.github/actions/linux-deps
+      - run: sudo apt-get install -y --no-install-recommends sway swaybg grim dbus-x11 python3-pil
+      - name: Build the native probe against telegram
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=7f73dec971bfbb0be7742f8819d113a6368c4b44
+          logs="$RUNNER_TEMP/layer-logs"
+          proof=.github/layer-reconfigure-proof
+          mkdir -p "$logs"
+          git rev-parse HEAD HEAD^ | tee "$logs/revisions.log"
+          test "$(git rev-parse HEAD^)" = "$base"
+          git diff --exit-code "$base" -- Cargo.toml Cargo.lock crates docs release_notes
+          rustup toolchain install 1.100.0 --profile minimal
+          rustc -vV | tee "$logs/rustc.log"
+          cp Cargo.lock "$proof/Cargo.lock"
+          cargo metadata --manifest-path "$proof/Cargo.toml" --format-version 1 --filter-platform x86_64-unknown-linux-gnu > /dev/null
+          cargo build --locked --manifest-path "$proof/Cargo.toml" 2>&1 | tee "$logs/build.log"
+          echo "$PWD/$proof/target/debug/layer-reconfigure" >"$RUNNER_TEMP/layer-binary"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: layer-reconfigure-binary
+          path: .github/layer-reconfigure-proof/target/debug/layer-reconfigure
+          retention-days: 1
+      - name: Resize mapped panels in an isolated Sway
+        shell: bash
+        run: |
+          set -euo pipefail
+          dbus-run-session -- bash .github/layer-reconfigure-proof/native.sh "$RUNNER_TEMP/layer-logs" "$(cat "$RUNNER_TEMP/layer-binary")"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: sway-layer-reconfigure
+          path: ${{ runner.temp }}/layer-logs/
+          retention-days: 3
