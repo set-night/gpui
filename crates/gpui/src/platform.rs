@@ -2521,8 +2521,12 @@ impl PlatformInputHandler {
     }
 
     pub fn selected_text_range(&mut self, ignore_disabled_input: bool) -> Option<UTF16Selection> {
+        let focus_id = self.focus_id;
         self.cx
             .update(|window, cx| {
+                if focus_id.is_some_and(|id| !id.is_focused(window)) {
+                    return None;
+                }
                 self.handler
                     .selected_text_range(ignore_disabled_input, window, cx)
             })
@@ -2557,8 +2561,12 @@ impl PlatformInputHandler {
     }
 
     pub fn replace_text_in_range(&mut self, replacement_range: Option<Range<usize>>, text: &str) {
+        let focus_id = self.focus_id;
         self.cx
             .update(|window, cx| {
+                if focus_id.is_some_and(|id| !id.is_focused(window)) {
+                    return;
+                }
                 hide_cursor_for_text_input(text, cx);
                 self.handler
                     .replace_text_in_range(replacement_range, text, window, cx);
@@ -2812,8 +2820,12 @@ impl PlatformInputHandler {
 
     /// See [`InputHandler::set_selected_text_range`].
     pub fn set_selected_text_range(&mut self, range_utf16: Range<usize>) {
+        let focus_id = self.focus_id;
         self.cx
             .update(|window, cx| {
+                if focus_id.is_some_and(|id| !id.is_focused(window)) {
+                    return;
+                }
                 self.handler
                     .set_selected_text_range(range_utf16, window, cx)
             })

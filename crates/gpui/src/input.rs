@@ -566,6 +566,7 @@ mod tests {
             selection: 4..4,
             marked: None,
             editable: None,
+            focus_after_edit: None,
         });
         let view = window.root(cx).unwrap();
         let mut test_window = cx.platform().expect_window(window.into());
@@ -616,6 +617,7 @@ mod tests {
             selection: 2..2,
             marked: None,
             editable: None,
+            focus_after_edit: None,
         });
         let view = window.root(cx).unwrap();
         let focus_handle = view.read_with(cx, |view, _| view.focus_handle.clone());
@@ -650,6 +652,7 @@ mod tests {
             selection: 2..3,
             marked: None,
             editable: None,
+            focus_after_edit: None,
         });
         let view = window.root(cx).unwrap();
         let mut test_window = cx.platform().expect_window(window.into());
@@ -675,6 +678,7 @@ mod tests {
             selection: 4..4,
             marked: None,
             editable: Some(1..5),
+            focus_after_edit: None,
         });
         let view = window.root(cx).unwrap();
         let mut test_window = cx.platform().expect_window(window.into());
@@ -734,12 +738,91 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn native_selection_and_replacement_stop_when_the_field_moves_focus(cx: &mut TestAppContext) {
+        use crate::PlatformWindow as _;
+
+        let window = cx.add_window(|window, cx| {
+            let second = cx.new(|cx| TextTestView {
+                focus_handle: cx.focus_handle(),
+                text: "two".into(),
+                selection: 0..3,
+                marked: None,
+                editable: None,
+                focus_after_edit: None,
+            });
+            let second_focus = second.read(cx).focus_handle.clone();
+            let first = cx.new(|cx| TextTestView {
+                focus_handle: cx.focus_handle(),
+                text: "one".into(),
+                selection: 0..3,
+                marked: None,
+                editable: None,
+                focus_after_edit: Some(second_focus),
+            });
+            window.focus(&first.read(cx).focus_handle.clone(), cx);
+            TextFields { first, second }
+        });
+        let root = window.root(cx).unwrap();
+        let (first, second) =
+            root.read_with(cx, |root, _| (root.first.clone(), root.second.clone()));
+        let mut test_window = cx.platform().expect_window(window.into());
+        let draw = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        };
+
+        draw(cx);
+        let mut handler = test_window.take_input_handler().unwrap();
+        assert_eq!(handler.selected_text_range(false).unwrap().range, 0..3);
+        handler.replace_text_in_range(None, "A");
+        test_window.set_input_handler(handler);
+
+        let mut handler = test_window.take_input_handler().unwrap();
+        let previous_selection = handler.selected_text_range(false);
+        handler.replace_text_in_range(Some(0..1), "B");
+        handler.set_selected_text_range(0..0);
+        test_window.set_input_handler(handler);
+
+        first.read_with(cx, |first, _| {
+            assert_eq!(first.text, "A");
+            assert_eq!(first.selection, 1..1);
+        });
+        assert!(previous_selection.is_none());
+
+        draw(cx);
+        let mut handler = test_window.take_input_handler().unwrap();
+        assert_eq!(handler.selected_text_range(false).unwrap().range, 0..3);
+        handler.set_selected_text_range(1..3);
+        handler.replace_text_in_range(None, "B");
+        second.read_with(cx, |second, _| {
+            assert_eq!(second.text, "tB");
+            assert_eq!(second.selection, 2..2);
+        });
+    }
+
+    struct TextFields {
+        first: Entity<TextTestView>,
+        second: Entity<TextTestView>,
+    }
+
+    impl Render for TextFields {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .child(self.first.clone())
+                .child(self.second.clone())
+        }
+    }
+
     struct TextTestView {
         focus_handle: FocusHandle,
         text: String,
         selection: Range<usize>,
         marked: Option<Range<usize>>,
         editable: Option<Range<usize>>,
+        focus_after_edit: Option<FocusHandle>,
     }
 
     impl TextTestView {
@@ -804,8 +887,8 @@ mod tests {
             &mut self,
             range: Option<Range<usize>>,
             text: &str,
-            _: &mut Window,
-            _: &mut Context<Self>,
+            window: &mut Window,
+            cx: &mut Context<Self>,
         ) {
             let range = range.unwrap_or(self.selection.clone());
             let length = self.text.encode_utf16().count();
@@ -818,6 +901,18 @@ mod tests {
             let caret = range.start + text.encode_utf16().count();
             self.selection = caret..caret;
             self.marked = None;
+            if let Some(focus) = self.focus_after_edit.take() {
+                window.focus(&focus, cx);
+            }
+        }
+
+        fn set_selected_text_range(
+            &mut self,
+            range: Range<usize>,
+            _: &mut Window,
+            _: &mut Context<Self>,
+        ) {
+            self.selection = range;
         }
 
         fn replace_and_mark_text_in_range(
