@@ -1,0 +1,42 @@
+--- a/crates/gpui_platform_web/examples/hello_web/test_canvas_fallback.mjs
++++ b/crates/gpui_platform_web/examples/hello_web/test_canvas_fallback.mjs
+@@ -92,6 +92,11 @@
+         width: 1280, height: 900, deviceScaleFactor: 1, mobile: false,
+     });
+     await call("Page.addScriptToEvaluateOnNewDocument", { source: `
++        document.addEventListener("DOMContentLoaded", () => {
++            const style = document.createElement("style");
++            style.textContent = "body { cursor: wait } body > canvas { cursor: crosshair } #back { cursor: inherit }";
++            document.head.appendChild(style);
++        }, { once: true });
+         window.canvasCalls = [];
+         for (const name of ["measureText", "fillText"]) {
+             const original = OffscreenCanvasRenderingContext2D.prototype[name];
+@@ -117,6 +122,14 @@
+     })()`);
+     await evaluate("canvasCalls.length = 0");
+     await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
++    const mouseMove = x => call("Input.dispatchMouseEvent", { type: "mouseMoved", x, y: 32 });
++    const assertCursors = async expectedCanvas => {
++        const cursors = await evaluate(`[
++            getComputedStyle(document.querySelector("body > canvas")).cursor,
++            getComputedStyle(document.getElementById("back")).cursor,
++        ]`);
++        assert.deepEqual(cursors, [expectedCanvas, "wait"], "GPUI should only set the canvas cursor");
++    };
+     // Read GPUI's buffer through its Copy action without changing the system clipboard.
+     await evaluate(`
+         window.copiedText = "";
+@@ -156,7 +169,12 @@
+         `canvasCalls.filter(call => call.type === "fillText" && call.text === ${JSON.stringify(text)}).length`,
+     );
+ 
++    await mouseMove(24);
++    await assertCursors("text");
+     await insert("Hello ©");
++    await assertCursors("none");
++    await mouseMove(28);
++    await assertCursors("text");
+     await delay(200);
+     assert.equal(await evaluate("canvasCalls.length"), 0, "Bundled glyphs should not use Canvas");
+     await replaceAll("Hello!");

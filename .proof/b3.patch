@@ -1,0 +1,62 @@
+--- a/crates/gpui_platform_web/src/window.rs
++++ b/crates/gpui_platform_web/src/window.rs
+@@ -1072,6 +1072,10 @@
+     }
+ 
+     fn draw(&self, scene: &Scene) -> gpui::DrawOutcome {
++        if self.inner.state.borrow().bounds.size == Size::default() {
++            return gpui::DrawOutcome::Unchanged;
++        }
++
+         if let Some((width, height)) = self.inner.pending_physical_size.take() {
+             if self.inner.canvas.width() != width || self.inner.canvas.height() != height {
+                 self.inner.canvas.set_width(width);
+--- /dev/null
++++ b/crates/gpui_platform_web/examples/hello_web/test_canvas_surface.js
+@@ -0,0 +1,42 @@
++const canvas = document.querySelector("canvas");
++if (!canvas?.getBoundingClientRect().width || !navigator.gpu) {
++    throw new Error("Open a rendered gallery example with ?backend=webgpu first");
++}
++
++const context = GPUCanvasContext.prototype;
++const acquire = context.getCurrentTexture;
++const display = canvas.style.display;
++let acquisitions = 0;
++context.getCurrentTexture = function () {
++    if (this.canvas === canvas) acquisitions++;
++    return acquire.call(this);
++};
++
++const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
++const afterResize = change => new Promise(resolve => {
++    const observer = new ResizeObserver(() => {
++        observer.disconnect();
++        resolve();
++    });
++    observer.observe(canvas);
++    change();
++});
++
++try {
++    await afterResize(() => { canvas.style.display = "none"; });
++    const hiddenAcquisitions = acquisitions;
++    await nextFrame();
++    await nextFrame();
++    if (acquisitions !== hiddenAcquisitions) {
++        throw new Error("Acquired a swap-chain texture after the canvas collapsed");
++    }
++
++    await afterResize(() => { canvas.style.display = display; });
++    await nextFrame();
++    if (acquisitions === hiddenAcquisitions) {
++        throw new Error("The restored canvas did not acquire a texture");
++    }
++} finally {
++    canvas.style.display = display;
++    context.getCurrentTexture = acquire;
++}
+--- /dev/null
++++ b/release_notes/fixed/web-collapsed-canvas-surface.md
+@@ -0,0 +1 @@
++gpui_platform_web: Skip GPU presentation while the canvas has no drawable area and resume when it expands.
