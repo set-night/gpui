@@ -21,6 +21,7 @@ doctest = false
 [features]
 default = []
 bench-support = ["gpui/bench-support", "headless-renderer"]
+k49-count = ["bench-support"]
 font-kit = ["dep:font-kit"]
 fontconfig = ["dep:font-kit", "font-kit?/source"]
 test-support = ["gpui/test-support", "headless-renderer"]
