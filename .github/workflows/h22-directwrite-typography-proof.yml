@@ -1,0 +1,32 @@
+name: DirectWrite typography residency proof
+
+on:
+  push:
+    branches: [proof/h22-directwrite-typography]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_BUILD_JOBS: '2'
+
+jobs:
+  directwrite:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Identify the runner and Rust toolchain
+        shell: pwsh
+        run: |
+          rustc -Vv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors
+      - name: Compare native DirectWrite layout and typography residency
+        run: python .github/proof/h22-runner.py
