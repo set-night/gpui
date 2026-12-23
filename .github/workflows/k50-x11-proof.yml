@@ -1,0 +1,38 @@
+name: K50 native X11 color staging baseline
+on:
+  push:
+    branches: [proof/k50-x11-g05jfplf-v3]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    if: github.repository == 'set-night/gpui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact source parent
+        run: |
+          test "$GITHUB_REF" = refs/heads/proof/k50-x11-g05jfplf-v3
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = 7f73dec971bfbb0be7742f8819d113a6368c4b44
+          test -z "$(git diff --name-only HEAD^ HEAD -- . ':!.github' ':!crates/gpui_platform/src/bin/k50-proof.rs')"
+          mkdir -p "$RUNNER_TEMP/k50-evidence"
+          git log -2 --format='%H %T %s' | tee "$RUNNER_TEMP/k50-evidence/revisions.log"
+      - uses: ./.github/actions/linux-deps
+      - name: Install isolated X11 and Rust
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils python3-pil
+          rustup toolchain install 1.100.0 --profile minimal
+      - name: Build and run the baseline
+        run: bash .github/k50-proof/run.sh "$RUNNER_TEMP/k50-evidence"
+      - name: Preserve evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: k50-x11-baseline
+          path: ${{ runner.temp }}/k50-evidence/
+          retention-days: 7
