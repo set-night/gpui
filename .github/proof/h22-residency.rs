@@ -5,6 +5,7 @@ use gpui::{
     px,
 };
 use std::{
+    borrow::Cow,
     hash::{DefaultHasher, Hash, Hasher},
     hint::black_box,
     sync::atomic::{AtomicUsize, Ordering},
