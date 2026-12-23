@@ -733,10 +733,16 @@ async function imagesView(params) {
 
 function imageBrowser({ params, rows, groups, pairs, selected, view, tolerance, kind, sort }) {
   const dialog = h("dialog", { class: "focus" });
+  const mountedCanvases = new Set();
   const observer = new IntersectionObserver((entries) => {
     for (const { target, isIntersecting } of entries) {
-      if (isIntersecting) target.mount();
-      else target.replaceChildren();
+      if (isIntersecting) {
+        target.mount();
+      } else {
+        const canvas = target.firstChild;
+        if (mountedCanvases.delete(canvas)) canvas.width = 0;
+        target.replaceChildren();
+      }
     }
   }, { rootMargin: "500px" });
   const base = imagesHash(params, {});
@@ -791,6 +797,8 @@ function imageBrowser({ params, rows, groups, pairs, selected, view, tolerance, 
   function dispose() {
     clearInterval(timer);
     observer.disconnect();
+    for (const canvas of mountedCanvases) canvas.width = 0;
+    mountedCanvases.clear();
   }
 
   const labelFor = kind === "latest" || kind === "baseline" ? (source) => platformLabel(source.os) : sourceLabel;
@@ -834,7 +842,11 @@ function imageBrowser({ params, rows, groups, pairs, selected, view, tolerance, 
         if (mode !== "diff") return;
         try {
           await Promise.all(images.map((image) => image.decode()));
-          if (tile.isConnected && tile.firstChild === images[0]) tile.replaceChildren(difference(...images, tolerance).canvas);
+          if (tile.isConnected && tile.firstChild === images[0]) {
+            const { canvas } = difference(...images, tolerance);
+            mountedCanvases.add(canvas);
+            tile.replaceChildren(canvas);
+          }
         } catch {
           if (tile.firstChild === images[0]) tile.textContent = "Could not load comparison";
         }
@@ -1056,40 +1068,49 @@ function viewer({ a, b, extras, mode, tolerance, onChange }) {
   return element;
 }
 
-function pixels(image) {
-  const canvas = document.createElement("canvas");
-  canvas.width = image.naturalWidth;
-  canvas.height = image.naturalHeight;
+function pixels(canvas, image) {
+  const width = image.naturalWidth;
+  const height = image.naturalHeight;
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
   const context = canvas.getContext("2d", { willReadFrequently: true });
+  context.clearRect(0, 0, width, height);
   context.drawImage(image, 0, 0);
-  return context.getImageData(0, 0, canvas.width, canvas.height).data;
+  return context.getImageData(0, 0, width, height);
 }
 
 function difference(imageA, imageB, tolerance) {
   const width = imageA.naturalWidth;
   const height = imageA.naturalHeight;
-  const expected = pixels(imageA);
-  const actual = pixels(imageB);
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext("2d");
-  const output = context.createImageData(width, height);
+  const scratch = document.createElement("canvas");
+  const output = pixels(scratch, imageA);
+  const { data: actual } = pixels(scratch, imageB);
+  scratch.width = 0;
+  const { data } = output;
   let differing = 0;
   let max = 0;
-  for (let i = 0; i < expected.length; i += 4) {
-    let channel = 0;
-    for (let c = 0; c < 4; c++) channel = Math.max(channel, Math.abs(expected[i + c] - actual[i + c]));
+  for (let i = 0; i < data.length; i += 4) {
+    const channel = Math.max(
+      Math.abs(data[i] - actual[i]),
+      Math.abs(data[i + 1] - actual[i + 1]),
+      Math.abs(data[i + 2] - actual[i + 2]),
+      Math.abs(data[i + 3] - actual[i + 3]),
+    );
     if (channel > tolerance) {
       differing++;
       max = Math.max(max, channel);
-      output.data.set([255, 0, 255, 255], i);
+      data.set([255, 0, 255, 255], i);
     } else {
-      const gray = Math.floor((expected[i] + expected[i + 1] + expected[i + 2]) / 12);
-      output.data.set([gray, gray, gray, 255], i);
+      const gray = Math.floor((data[i] + data[i + 1] + data[i + 2]) / 12);
+      data.set([gray, gray, gray, 255], i);
     }
   }
-  context.putImageData(output, 0, 0);
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext("2d").putImageData(output, 0, 0);
   return { canvas, differing, total: width * height, max };
 }
 
