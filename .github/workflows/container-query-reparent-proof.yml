@@ -1,0 +1,47 @@
+name: GPUI container query reparent check
+
+on:
+  push:
+    branches: [proof/container-query-reparent-8kaeiu1m]
+
+permissions:
+  contents: read
+
+jobs:
+  headless:
+    if: github.repository == 'set-night/gpui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GPUI_HEADLESS: '1'
+      SEED: '0'
+      ITERATIONS: '1'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: ./.github/actions/linux-deps
+      - name: Verify and run the GPUI headless fixture
+        shell: bash
+        run: |
+          base=7f73dec971bfbb0be7742f8819d113a6368c4b44
+          file=crates/gpui/src/elements/container_query.rs
+          test "$(git rev-parse HEAD^)" = "$base"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git show "$base:$file" > "$RUNNER_TEMP/original.rs"
+          git diff --name-status "$base"
+          git diff --check "$base"
+          python3 - "$RUNNER_TEMP/original.rs" "$file" <<'PY'
+          from pathlib import Path
+          import sys
+          original, augmented = [Path(file).read_bytes() for file in sys.argv[1:]]
+          assert augmented.startswith(original[:-2]), "The fixture changed existing code"
+          PY
+          rustup toolchain install 1.100.0 --profile minimal --component rustfmt
+          rustc --version
+          cargo --version
+          sha256sum "$RUNNER_TEMP/original.rs" "$file"
+          cargo test --locked -j2 -p gpui --lib -- elements::container_query::tests:: --nocapture --test-threads=1

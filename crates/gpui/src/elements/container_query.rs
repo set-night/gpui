@@ -466,4 +466,159 @@ mod tests {
             );
         }
     }
+
+    #[gpui::test]
+    fn cached_query_tracks_reparenting_and_inactive_container_resizes(cx: &mut TestAppContext) {
+        use crate::{Entity, Pixels, Size, StyleRefinement, Window, blue, fill};
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Side {
+            Top,
+            Bottom,
+        }
+
+        struct Query {
+            calls: Rc<Cell<(usize, Size<Pixels>)>>,
+        }
+
+        impl Render for Query {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let calls = self.calls.clone();
+                container_query(move |available, _, _| {
+                    calls.set((calls.get().0 + 1, available));
+                    canvas(
+                        |_, _, _| (),
+                        |bounds, _, window, _| {
+                            window.paint_quad(fill(bounds, window.text_style().color));
+                        },
+                    )
+                    .h_full()
+                    .w(if available.width < px(128.) {
+                        relative(0.5)
+                    } else {
+                        relative(1.)
+                    })
+                })
+                .p(px(4.))
+            }
+        }
+
+        struct Root {
+            query: Entity<Query>,
+            active: Side,
+            top_width: f32,
+            bottom_width: f32,
+        }
+
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let query = |side| {
+                    (self.active == side).then(|| {
+                        self.query
+                            .clone()
+                            .cached(StyleRefinement::default().size_full())
+                    })
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .child(
+                        div()
+                            .id("top")
+                            .debug_selector(|| "top".into())
+                            .w(px(self.top_width))
+                            .h(px(44.))
+                            .text_color(red())
+                            .opacity(0.5)
+                            .children(query(Side::Top)),
+                    )
+                    .child(
+                        div()
+                            .id("bottom")
+                            .debug_selector(|| "bottom".into())
+                            .w(px(self.bottom_width))
+                            .h(px(60.))
+                            .text_color(blue())
+                            .opacity(0.75)
+                            .children(query(Side::Bottom)),
+                    )
+            }
+        }
+
+        let calls = Rc::new(Cell::new((0, size(px(0.), px(0.)))));
+        let (root, cx) = cx.add_window_view(|_, cx| Root {
+            query: cx.new(|_| Query {
+                calls: calls.clone(),
+            }),
+            active: Side::Top,
+            top_width: 96.,
+            bottom_width: 176.,
+        });
+        let initial_calls = calls.get().0;
+        assert!(initial_calls > 0);
+
+        for (step, (active, top, bottom, query_width, painted_width, extra_calls)) in [
+            (Side::Top, 96., 176., 88., 44., 0),
+            (Side::Bottom, 96., 176., 168., 168., 1),
+            (Side::Bottom, 180., 176., 168., 168., 1),
+            (Side::Top, 180., 176., 172., 172., 2),
+            (Side::Top, 180., 100., 172., 172., 2),
+            (Side::Bottom, 180., 100., 92., 46., 3),
+            (Side::Bottom, 104., 100., 92., 46., 3),
+            (Side::Top, 104., 100., 96., 48., 4),
+            (Side::Top, 104., 176., 96., 48., 4),
+            (Side::Bottom, 104., 176., 168., 168., 5),
+            (Side::Top, 104., 176., 96., 48., 6),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            root.update(cx, |root, cx| {
+                root.active = active;
+                root.top_width = top;
+                root.bottom_width = bottom;
+                cx.notify();
+            });
+            cx.run_until_parked();
+
+            assert_eq!(
+                cx.debug_bounds("top"),
+                Some(Bounds::new(point(px(0.), px(0.)), size(px(top), px(44.)))),
+                "top container at step {step}",
+            );
+            assert_eq!(
+                cx.debug_bounds("bottom"),
+                Some(Bounds::new(
+                    point(px(0.), px(44.)),
+                    size(px(bottom), px(60.)),
+                )),
+                "bottom container at step {step}",
+            );
+            let (y, height, color) = match active {
+                Side::Top => (4., 36., red().opacity(0.5)),
+                Side::Bottom => (48., 52., blue().opacity(0.75)),
+            };
+            assert_eq!(
+                calls.get(),
+                (
+                    initial_calls + extra_calls,
+                    size(px(query_width), px(height))
+                ),
+                "query callback at step {step}",
+            );
+            cx.update(|window, _| {
+                let [quad] = window.rendered_frame.scene.quads.as_slice() else {
+                    panic!("expected one painted query child at step {step}");
+                };
+                assert_eq!(
+                    quad.bounds,
+                    Bounds::new(point(px(4.), px(y)), size(px(painted_width), px(height)))
+                        .scale(window.scale_factor()),
+                    "paint bounds at step {step}",
+                );
+                assert_eq!(quad.background, color.into(), "paint style at step {step}");
+            });
+        }
+    }
 }
